@@ -1,0 +1,55 @@
+{
+  "name": "fenwick-grid",
+  "version": "0.1.0",
+  "description": "Zero-dependency TypeScript virtual grid engine: 1M variable-height rows, Fenwick-tree height index, browser height-cap scaling, DOM recycling, WAI-ARIA keyboard grid.",
+  "license": "MIT",
+  "author": "Oleksandr Vinichenko",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "virtual-scroll",
+    "virtual-list",
+    "data-grid",
+    "fenwick-tree",
+    "binary-indexed-tree",
+    "virtualization",
+    "aria-grid",
+    "zero-dependency"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://gitlab.com/vinipux28/fenwick-grid.git",
+    "directory": "packages/core"
+  },
+  "homepage": "https://fenwick-grid.oleksandr-vinichenko.com",
+  "bugs": {
+    "url": "https://gitlab.com/vinipux28/fenwick-grid/-/issues"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
+    "prepack": "npm run build"
+  }
+}
