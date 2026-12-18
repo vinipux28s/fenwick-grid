@@ -1,0 +1,293 @@
+stages:
+  - prepare
+  - verify
+  - package
+  - deploy
+  - publish
+
+variables:
+  PRODUCTION_ROOT: "fenwick-grid.oleksandr-vinichenko.com"
+  LEGACY_PRODUCTION_ROOT: "fenwick-grid.oleksandr-vinichenko.xyz"
+  DOCKER_DRIVER: overlay2
+  DOCKER_BUILDKIT: "1"
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+.interruptible: &interruptible
+  interruptible: true
+
+.ssh-setup: &ssh-setup
+  before_script:
+    - apk add --no-cache openssh-client bash curl
+    - |
+      set -euo pipefail
+      if [ -z "${SERVER_HOST:-}" ] || [ -z "${SSH_PRIVATE_KEY:-}" ]; then
+        echo "ERROR: SERVER_HOST and SSH_PRIVATE_KEY CI/CD variables are required to deploy."
+        echo "Copy SERVER_HOST, SERVER_USER, and SSH_PRIVATE_KEY from personal-website CI settings."
+        exit 1
+      fi
+      eval "$(ssh-agent -s)"
+      mkdir -p ~/.ssh
+      chmod 700 ~/.ssh
+      tr -d '\r' < "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+      chmod 600 ~/.ssh/id_ed25519
+      ssh-add ~/.ssh/id_ed25519
+      ssh-keyscan -H "$SERVER_HOST" >> ~/.ssh/known_hosts
+
+# ==========================================
+# STAGE 1: PREPARE VARIABLES
+# ==========================================
+prepare-vars:
+  <<: *interruptible
+  stage: prepare
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+  script:
+    - |
+      PROJECT_NAME="${CI_PROJECT_NAME}"
+      BRANCH_SLUG="${CI_COMMIT_REF_SLUG}"
+      echo "PROJECT_NAME=$PROJECT_NAME" >> deploy.env
+      echo "BRANCH_SLUG=$BRANCH_SLUG" >> deploy.env
+      echo "REMOTE_DIR=apps/${PROJECT_NAME}/${BRANCH_SLUG}" >> deploy.env
+      echo "STACK_NAME=${PROJECT_NAME}-${BRANCH_SLUG}" >> deploy.env
+      if [ "${CI_COMMIT_BRANCH:-}" = "main" ] || [ "${CI_COMMIT_BRANCH:-}" = "$CI_DEFAULT_BRANCH" ]; then
+        echo "DOM_FRONT=$PRODUCTION_ROOT" >> deploy.env
+        echo "DOM_FRONT_LEGACY=$LEGACY_PRODUCTION_ROOT" >> deploy.env
+        echo "ENV_NAME=production" >> deploy.env
+      else
+        HOST_SLUG="$BRANCH_SLUG"
+        if [ "${#HOST_SLUG}" -gt 51 ]; then
+          HOST_HASH=$(printf '%s' "$BRANCH_SLUG" | sha256sum | cut -c1-12)
+          HOST_SLUG="$(printf '%.38s' "$BRANCH_SLUG")-$HOST_HASH"
+        fi
+        echo "DOM_FRONT=preview-$HOST_SLUG.$PRODUCTION_ROOT" >> deploy.env
+        echo "DOM_FRONT_LEGACY=$HOST_SLUG.preview.$LEGACY_PRODUCTION_ROOT" >> deploy.env
+        echo "ENV_NAME=preview/$CI_COMMIT_REF_SLUG" >> deploy.env
+      fi
+  artifacts:
+    reports:
+      dotenv: deploy.env
+
+# ==========================================
+# STAGE 2: VERIFY (all pushes, MRs, tags)
+# ==========================================
+verify-core-and-pack:
+  <<: *interruptible
+  stage: verify
+  image: node:22
+  cache:
+    key:
+      files:
+        - package-lock.json
+    paths:
+      - node_modules/
+  script:
+    - npm ci --no-audit --no-fund
+    - npm run typecheck
+    - npm run lint
+    - npm test
+    - npm run build
+    - npm run smoke:pack
+  artifacts:
+    paths:
+      - packages/core/dist/
+      - apps/demo/dist/
+    expire_in: 1 hour
+
+verify-e2e:
+  <<: *interruptible
+  stage: verify
+  image: node:22-bookworm
+  needs:
+    - verify-core-and-pack
+  cache:
+    key:
+      files:
+        - package-lock.json
+    paths:
+      - node_modules/
+  script:
+    - npm ci --no-audit --no-fund
+    - npx playwright install --with-deps chromium
+    - npm run test:e2e
+  artifacts:
+    when: on_failure
+    paths:
+      - test-results/
+    expire_in: 7 days
+
+# ==========================================
+# STAGE 3: DOCKER PACKAGE (main branch only)
+# Host Docker socket only — never DinD (matches personal-website)
+# ==========================================
+package-demo:
+  <<: *interruptible
+  stage: package
+  image: docker:27
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_BRANCH == "main"
+  needs:
+    - prepare-vars
+    - verify-core-and-pack
+    - verify-e2e
+  before_script:
+    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
+  script:
+    - docker build -t "$CI_REGISTRY_IMAGE/demo:$CI_COMMIT_REF_SLUG" -t "$CI_REGISTRY_IMAGE/demo:$CI_COMMIT_SHORT_SHA" .
+    - docker push "$CI_REGISTRY_IMAGE/demo:$CI_COMMIT_REF_SLUG"
+    - docker push "$CI_REGISTRY_IMAGE/demo:$CI_COMMIT_SHORT_SHA"
+
+# ==========================================
+# STAGE 4: DEPLOY (main branch, matches personal-website)
+# ==========================================
+deploy-production:
+  <<: *ssh-setup
+  stage: deploy
+  image: alpine:latest
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_BRANCH == "main"
+  needs:
+    - job: prepare-vars
+    - job: package-demo
+  environment:
+    name: production
+    url: https://$PRODUCTION_ROOT
+  script:
+    - |
+      set -euo pipefail
+      require() { [ -n "${1:-}" ] || { echo "ERROR: missing required var $2"; exit 1; }; }
+      require "${STACK_NAME:-}" STACK_NAME
+      require "${REMOTE_DIR:-}" REMOTE_DIR
+      require "${DOM_FRONT:-}" DOM_FRONT
+
+      FRONT_HOSTS="${DOM_FRONT}"
+      if [ "${ENABLE_LEGACY_DOMAIN:-false}" = "true" ] && [ -n "${DOM_FRONT_LEGACY:-}" ]; then
+        FRONT_HOSTS="${DOM_FRONT_LEGACY}, ${DOM_FRONT}"
+      fi
+
+      mkdir -p deploy-out
+      cat > deploy-out/docker-compose.yml <<COMPOSEFILE
+      services:
+        demo:
+          image: ${CI_REGISTRY_IMAGE}/demo:${CI_COMMIT_REF_SLUG}
+          container_name: ${STACK_NAME}-demo
+          restart: always
+          networks:
+            - shared-network
+          logging:
+            driver: json-file
+            options:
+              max-size: "10m"
+              max-file: "3"
+          healthcheck:
+            test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:3000/ || exit 1"]
+            interval: 15s
+            timeout: 3s
+            retries: 3
+            start_period: 10s
+          labels:
+            caddy: "${FRONT_HOSTS}"
+            caddy.reverse_proxy: "{{upstreams 3000}}"
+            caddy.reverse_proxy.health_uri: /
+            caddy.reverse_proxy.health_interval: 15s
+            caddy.reverse_proxy.health_timeout: 3s
+
+      networks:
+        shared-network:
+          external: true
+      COMPOSEFILE
+
+      remote="${SERVER_USER:-ubuntu}@${SERVER_HOST}"
+
+      # Host-wide Docker log rotation (once) — prevents /var/lib/docker filling the disk
+      ssh "$remote" "bash -s" <<'HOSTLOG'
+      set -euo pipefail
+      DAEMON_JSON=/etc/docker/daemon.json
+      if [ -f "$DAEMON_JSON" ] && grep -q '"max-size"' "$DAEMON_JSON"; then
+        exit 0
+      fi
+      sudo mkdir -p /etc/docker
+      if [ -f "$DAEMON_JSON" ]; then
+        sudo cp "$DAEMON_JSON" "$DAEMON_JSON.bak.$(date +%s)"
+      fi
+      sudo tee "$DAEMON_JSON" >/dev/null <<'EOF'
+      {
+        "log-driver": "json-file",
+        "log-opts": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      }
+      EOF
+      if command -v systemctl >/dev/null 2>&1; then
+        sudo systemctl reload docker 2>/dev/null || sudo systemctl restart docker
+      else
+        sudo service docker reload 2>/dev/null || sudo service docker restart
+      fi
+      HOSTLOG
+
+      ssh "$remote" "mkdir -p ~/${REMOTE_DIR}"
+      scp deploy-out/docker-compose.yml "${remote}:~/${REMOTE_DIR}/"
+
+      ssh "$remote" "bash -s" <<REMOTE
+      set -euo pipefail
+      cd ~/${REMOTE_DIR}
+      echo "${CI_REGISTRY_PASSWORD}" | docker login "${CI_REGISTRY}" -u "${CI_REGISTRY_USER}" --password-stdin
+      docker compose -p "${STACK_NAME}" pull
+      docker compose -p "${STACK_NAME}" up -d --force-recreate --wait --wait-timeout 60
+      docker compose -p "${STACK_NAME}" ps
+      docker image prune -f
+      REMOTE
+
+      if ! curl --fail --silent --show-error --output /dev/null \
+        --connect-timeout 5 --max-time 10 \
+        --retry 12 --retry-delay 5 --retry-max-time 90 --retry-all-errors \
+        "https://${DOM_FRONT}/"; then
+        echo "ERROR: Container is healthy, but https://${DOM_FRONT}/ is unavailable. Check DNS & Caddy routing."
+        exit 1
+      fi
+
+      echo "Deployed ${STACK_NAME} → https://${DOM_FRONT}"
+
+# ==========================================
+# STAGE 5: NPM PUBLISH (semver tags v*.*.* only)
+# ==========================================
+publish-npm:
+  stage: publish
+  image: node:22
+  id_tokens:
+    NPM_ID_TOKEN:
+      aud: "npm:registry.npmjs.org"
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/
+  needs:
+    - verify-core-and-pack
+  script:
+    - |
+      set -euo pipefail
+      TAG_VERSION="${CI_COMMIT_TAG#v}"
+      echo "Preparing fenwick-grid@${TAG_VERSION} for npm publish"
+      cd packages/core
+      npm version "$TAG_VERSION" --no-git-tag-version --allow-same-version
+      npm run build
+
+      if [ -n "${NPM_TOKEN:-}" ]; then
+        printf '//registry.npmjs.org/:_authToken=%s\n' "${NPM_TOKEN}" > .npmrc
+        trap 'rm -f .npmrc' EXIT
+        npm publish --access public
+      elif [ -n "${NPM_ID_TOKEN:-}" ]; then
+        # OIDC Trusted Publishing (requires package trust policy configured on npmjs.com)
+        npm publish --access public --provenance
+      else
+        echo "ERROR: Neither NPM_TOKEN nor npm OIDC trust is available. Set a masked NPM_TOKEN CI variable or enable npm Trusted Publishing for this GitLab project."
+        exit 1
+      fi
