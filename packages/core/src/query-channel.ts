@@ -1,0 +1,77 @@
+/** Minimal structural type of a `Worker` (or `MessagePort`). */
+export interface WorkerLike {
+  postMessage(message: unknown, transfer: Transferable[]): void;
+  addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+  removeEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+}
+
+/** Every request/response carries a monotonically increasing sequence id. */
+export interface Sequenced {
+  seq: number;
+}
+
+/**
+ * Latest-wins request channel over a Worker.
+ *
+ * Each `request` gets a new sequence id. Issuing a newer request immediately
+ * resolves all older pending requests with `null` (superseded), and any late
+ * response whose `seq` is not the latest is dropped — so results from earlier
+ * keystrokes can never overwrite newer ones. Workers can read the latest seq
+ * from incoming messages to abandon stale work early.
+ *
+ * Responses typically carry a Transferable `Uint32Array`; the worker should
+ * post it with `postMessage(msg, [indices.buffer])` for a zero-copy handoff.
+ */
+export class LatestQueryChannel<Req extends object, Res extends Sequenced> {
+  private seq = 0;
+  private readonly pending = new Map<number, (value: Res | null) => void>();
+  private _discarded = 0;
+  private readonly worker: WorkerLike;
+
+  constructor(worker: WorkerLike) {
+    this.worker = worker;
+    this.worker.addEventListener('message', this.onMessage);
+  }
+
+  /** Sequence id of the most recent request. */
+  get latestSeq(): number {
+    return this.seq;
+  }
+
+  /** Number of stale responses or superseded requests dropped so far. */
+  get discarded(): number {
+    return this._discarded;
+  }
+
+  /** Send a request; resolves with the response, or `null` if superseded. */
+  request(payload: Req, transfer: Transferable[] = []): Promise<Res | null> {
+    const seq = ++this.seq;
+    for (const [oldSeq, resolve] of this.pending) {
+      this.pending.delete(oldSeq);
+      this._discarded++;
+      resolve(null);
+    }
+    return new Promise<Res | null>((resolve) => {
+      this.pending.set(seq, resolve);
+      this.worker.postMessage({ ...payload, seq }, transfer);
+    });
+  }
+
+  dispose(): void {
+    this.worker.removeEventListener('message', this.onMessage);
+    for (const resolve of this.pending.values()) resolve(null);
+    this.pending.clear();
+  }
+
+  private readonly onMessage = (event: MessageEvent): void => {
+    const data = event.data as Partial<Sequenced> | null;
+    if (!data || typeof data.seq !== 'number') return;
+    const resolve = this.pending.get(data.seq);
+    if (!resolve || data.seq !== this.seq) {
+      this._discarded++;
+      return;
+    }
+    this.pending.delete(data.seq);
+    resolve(data as Res);
+  };
+}
