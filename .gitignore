@@ -1,0 +1,16 @@
+node_modules/
+dist/
+coverage/
+*.tgz
+*.log
+.env
+.env.*
+!.env.example
+test-results/
+playwright-report/
+blob-report/
+.playwright-cli/
+.playwright-mcp/
+.vscode/
+.idea/
+.DS_Store
