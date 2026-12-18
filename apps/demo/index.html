@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>fenwick-grid — 1,000,000-Row Virtual Grid Engine</title>
+    <meta
+      name="description"
+      content="Zero-dependency TypeScript virtual grid engine rendering 1,000,000 variable-height rows at 60–120 fps using a Fenwick tree height index, cross-browser scroll scaling, DOM recycling, and a Web Worker data pipeline."
+    />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b0f14'/%3E%3Cpath d='M7 9h18M7 16h12M7 23h7' stroke='%2338bdf8' stroke-width='2.5' stroke-linecap='round'/%3E%3Ccircle cx='24' cy='23' r='2.5' fill='%2334d399'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <span></span><span></span><span></span>
+          </div>
+          <div>
+            <h1>fenwick-grid</h1>
+            <p class="subtitle">Zero-dependency TS engine · 1,000,000 variable-height telemetry rows</p>
+          </div>
+        </div>
+        <div class="topbar-links">
+          <span id="worker-badge" class="status-pill status-loading">Initializing worker…</span>
+          <a
+            href="https://gitlab.com/vinipux28/fenwick-grid"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="ghost-link"
+          >GitLab</a>
+          <a
+            href="https://github.com/vinipux28s/fenwick-grid"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="ghost-link"
+          >GitHub</a>
+        </div>
+      </header>
+
+      <section class="toolbar" aria-label="Grid controls">
+        <label class="search-wrap" for="search-input">
+          <span class="search-icon" aria-hidden="true">/</span>
+          <input
+            id="search-input"
+            type="search"
+            placeholder="Filter logs (text or /regex/, e.g. ERROR, auth-svc, /5\d\d/)…"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <kbd class="kbd-hint">/</kbd>
+        </label>
+
+        <div class="query-meta" aria-live="polite">
+          <span id="match-count" class="metric-inline">1,000,000 rows</span>
+          <span class="dot">·</span>
+          <span id="query-time" class="metric-inline">—</span>
+          <span id="discarded-badge" class="discarded-pill" hidden>0 stale dropped</span>
+        </div>
+
+        <div class="controls-row">
+          <button id="btn-jump-start" type="button" class="btn">Row #1</button>
+          <button id="btn-jump-mid" type="button" class="btn">Row #500k</button>
+          <button id="btn-jump-end" type="button" class="btn">Row #1M</button>
+          <button id="btn-expand-random" type="button" class="btn">Expand random</button>
+          <button id="btn-collapse-all" type="button" class="btn">Collapse all</button>
+          <button
+            id="btn-chaos-toggle"
+            type="button"
+            class="btn btn-toggle"
+            aria-pressed="false"
+            title="Switch between Optimized Fenwick/rAF/Recycle engine and Naive layout-thrashing mode"
+          >
+            <span class="toggle-dot" aria-hidden="true"></span>
+            <span id="chaos-label">Engine: Optimized</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="hud" aria-label="Live Performance HUD">
+        <div class="hud-card">
+          <span class="hud-label">FPS</span>
+          <span id="hud-fps" class="hud-value hud-good">—</span>
+        </div>
+        <div class="hud-card">
+          <span class="hud-label">P95 Frame</span>
+          <span id="hud-p95" class="hud-value">—</span>
+        </div>
+        <div class="hud-card">
+          <span class="hud-label">DOM Rows / Total</span>
+          <span id="hud-dom" class="hud-value">—</span>
+        </div>
+        <div class="hud-card">
+          <span class="hud-label">Fenwick Lookup</span>
+          <span id="hud-fenwick" class="hud-value">—</span>
+        </div>
+        <div class="hud-card">
+          <span class="hud-label">Worker Query</span>
+          <span id="hud-worker" class="hud-value">—</span>
+        </div>
+        <div class="hud-card hud-card-wide">
+          <span class="hud-label">Virtual / Physical Height</span>
+          <span id="hud-height" class="hud-value">—</span>
+        </div>
+      </section>
+
+      <div id="chaos-banner" class="chaos-banner" hidden>
+        <strong>Naive Mode active:</strong> DOM recycling disabled, synchronous <code>offsetHeight</code> reads inside the write loop, and <code>top</code> positioning instead of GPU <code>translate3d</code> (bounded subset to keep the tab responsive). Click <em>Engine: Naive</em> to restore 60–120 fps.
+      </div>
+
+      <main class="grid-shell">
+        <div id="grid-host" class="grid-host"></div>
+      </main>
+
+      <footer class="statusbar">
+        <span>Click any row or press <kbd>Enter</kbd>/<kbd>Space</kbd> to toggle JSON payload</span>
+        <span class="sep">·</span>
+        <span><kbd>Ctrl+Home</kbd> / <kbd>Ctrl+End</kbd> jump to bounds</span>
+        <span class="sep">·</span>
+        <span id="active-cell-readout">Active: R1 C1</span>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
