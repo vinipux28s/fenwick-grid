@@ -267,8 +267,16 @@ deploy-production:
       echo "Deployed ${STACK_NAME} → https://${DOM_FRONT}"
 
 # ==========================================
-# STAGE 5: NPM PUBLISH (semver tags v*.*.* only)
+# STAGE 5: JSR & NPM PUBLISH (semver tags v*.*.* only)
 # ==========================================
+publish-jsr:
+  stage: deploy
+  image: node:22
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v/'
+  script:
+    - npx --yes jsr publish --token "$JSR_TOKEN"
+
 publish-npm:
   stage: publish
   image: node:22

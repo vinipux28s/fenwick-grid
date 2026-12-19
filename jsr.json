@@ -1,0 +1,13 @@
+{
+  "name": "@vinipux28/fenwick-grid",
+  "version": "0.1.0",
+  "license": "MIT",
+  "exports": "./packages/core/src/index.ts",
+  "publish": {
+    "include": [
+      "LICENSE",
+      "packages/core/README.md",
+      "packages/core/src/**/*.ts"
+    ]
+  }
+}
