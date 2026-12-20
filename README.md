@@ -5,7 +5,7 @@ Framework-free, **zero-dependency TypeScript virtual grid engine** that renders,
 - **Live Demo:** [fenwick-grid.oleksandr-vinichenko.com](https://fenwick-grid.oleksandr-vinichenko.com)
 - **GitLab (primary):** [gitlab.com/vinipux28/fenwick-grid](https://gitlab.com/vinipux28/fenwick-grid)
 - **GitHub (mirror):** [github.com/vinipux28s/fenwick-grid](https://github.com/vinipux28s/fenwick-grid)
-- **npm package:** `fenwick-grid` (`packages/core`, zero runtime deps, 18.1 kB packed)
+- **JSR package:** [@vinipux28/fenwick-grid](https://jsr.io/@vinipux28/fenwick-grid) (zero runtime dependencies)
 
 ## Architecture
 
@@ -66,11 +66,11 @@ Measured locally on Node `v26.13.0` / V8 `14.6.202.34-node.40` (`npm run bench`)
 ## Install (`packages/core`)
 
 ```bash
-npm install fenwick-grid
+npx jsr add @vinipux28/fenwick-grid
 ```
 
 ```ts
-import { VirtualGrid } from 'fenwick-grid';
+import { VirtualGrid } from '@vinipux28/fenwick-grid';
 
 const grid = new VirtualGrid({
   container: document.getElementById('grid')!,
@@ -90,13 +90,14 @@ const grid = new VirtualGrid({
 
 ```text
 fenwick-grid/
-├── packages/core/   # Zero-dependency TypeScript engine (npm: fenwick-grid)
+├── packages/core/   # Zero-dependency TypeScript engine
 ├── apps/demo/       # 1M-row telemetry demo, Web Worker, Performance HUD, Naive toggle
 ├── benchmarks/      # Node/V8 Fenwick vs linear scan & Transferable handoff
 ├── tests/e2e/       # Playwright E2E suite
 ├── scripts/         # Clean-room npm pack consumer smoke test
 ├── Dockerfile       # Multi-stage node:22-alpine → nginx:alpine (non-root, port 3000)
-└── .gitlab-ci.yml   # Verify, pack smoke, E2E, deploy, and tag-based npm publish
+├── .github/workflows/publish-jsr.yml  # Publish tagged releases to JSR
+└── .gitlab-ci.yml   # Verification, deployment, and a separate npm publish job
 ```
 
 ## Local Development
@@ -112,10 +113,16 @@ npm run bench        # Run Fenwick vs linear & Transferable benchmarks
 
 `.gitlab-ci.yml` and `Dockerfile` follow the exact conventions of `personal-website` (host Docker socket `docker:27`, `nginx:alpine` non-root on port `3000`, `shared-network` external network, Caddy Docker Proxy labels, `~/apps/fenwick-grid/main`).
 
-One-time steps to flip live on the server and npm:
+### Server setup
+
 1. **DNS:** Add an `A` / `CNAME` record for `fenwick-grid.oleksandr-vinichenko.com` pointing at the VPS (Caddy Docker Proxy auto-provisions TLS from container labels).
 2. **GitLab Runner & CI Variables:** Assign `oci-arm-instance` (or enable project runner) and copy `SERVER_HOST`, `SERVER_USER`, and `SSH_PRIVATE_KEY` (File) from `personal-website`.
-3. **npm Release:** Add a masked `NPM_TOKEN` variable (or enable npm Trusted Publishing / OIDC for `vinipux28/fenwick-grid`), then push a semver tag: `git tag v0.1.0 && git push origin v0.1.0`.
+
+### JSR releases
+
+Match the version in `packages/core/jsr.json` and `packages/core/package.json`, then push the corresponding `vX.Y.Z` tag. When the tag reaches the GitHub mirror, [GitHub Actions](.github/workflows/publish-jsr.yml) checks both versions and publishes to JSR using OIDC. No npm token is required for JSR.
+
+GitLab also runs `publish-npm` on release tags. That job can fail independently of the JSR release.
 
 ## License
 

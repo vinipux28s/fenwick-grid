@@ -12,13 +12,13 @@ Zero-dependency TypeScript virtual grid engine capable of rendering, scrolling, 
 ## Install
 
 ```bash
-npm install fenwick-grid
+npx jsr add @vinipux28/fenwick-grid
 ```
 
 ## Quick Start
 
 ```ts
-import { VirtualGrid } from 'fenwick-grid';
+import { VirtualGrid } from '@vinipux28/fenwick-grid';
 
 const grid = new VirtualGrid({
   container: document.getElementById('grid')!,
