@@ -7,6 +7,13 @@ import type { FenwickTree } from './fenwick.js';
  * contains `virtualTop`) is added to the returned offset, so content in the
  * viewport stays exactly where it was. Rows at or below the anchor shift
  * naturally. O(k log N) for k updates, no allocations.
+ *
+ * @param tree - Fenwick tree storing row heights.
+ * @param virtualTop - Current virtual scroll offset in pixels.
+ * @param indices - Row indices to update.
+ * @param heights - Measured pixel heights corresponding to `indices`.
+ * @param count - Number of entries from `indices`/`heights` to apply. Defaults to `indices.length`.
+ * @returns The scroll-anchored virtual top offset in pixels.
  */
 export function applyHeightUpdates(
   tree: FenwickTree,

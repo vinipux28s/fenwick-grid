@@ -2,6 +2,7 @@ import { FenwickTree } from './fenwick.js';
 import { MAX_PHYSICAL_HEIGHT, ScrollScaler, type ScrollMode } from './scroll-scale.js';
 import { applyHeightUpdates } from './anchor.js';
 
+/** Column definition passed to {@link VirtualGridOptions.columns}. */
 export interface ColumnDef {
   /** Stable column id. */
   id: string;
@@ -13,30 +14,44 @@ export interface ColumnDef {
   sortable?: boolean;
 }
 
+/** ARIA sort direction reflected on column headers via `aria-sort`. */
 export type SortDirection = 'ascending' | 'descending' | 'none';
+/** Vertical alignment option for {@link VirtualGrid.scrollToIndex}. */
 export type ScrollAlign = 'start' | 'center' | 'end' | 'nearest';
 
+/** Snapshot of grid rendering metrics emitted after each frame write phase. */
 export interface FrameStats {
-  /** First / last row index currently assigned to a DOM node (-1 when empty). */
+  /** First row index currently assigned to a DOM node (-1 when empty). */
   firstIndex: number;
+  /** Last row index currently assigned to a DOM node (-1 when empty). */
   lastIndex: number;
   /** Row elements currently showing a row. */
   renderedRows: number;
   /** Total row elements owned by the recycling pool. */
   poolSize: number;
+  /** Total logical row count in the grid. */
   rowCount: number;
+  /** Total virtual content height in pixels. */
   virtualHeight: number;
+  /** Clamped physical spacer height in pixels. */
   physicalHeight: number;
+  /** Current virtual scroll offset in pixels. */
   virtualTop: number;
+  /** Current physical `scrollTop` in pixels. */
   physicalTop: number;
+  /** Whether virtual-to-physical scroll scaling is active. */
   scaled: boolean;
   /** Wall time of the last read+compute+write pass, ms. */
   frameWorkMs: number;
 }
 
+/** Configuration options for constructing a {@link VirtualGrid}. */
 export interface VirtualGridOptions {
+  /** Host element where the grid DOM will be mounted. */
   container: HTMLElement;
+  /** Column definitions describing layout and sortable headers. */
   columns: ColumnDef[];
+  /** Initial total number of rows. */
   rowCount: number;
   /** Height assumed for unmeasured rows (px). Default 36. */
   estimatedRowHeight?: number;
@@ -52,9 +67,13 @@ export interface VirtualGridOptions {
   renderDetail?: (detail: HTMLElement, rowIndex: number, grid: VirtualGrid) => void;
   /** Stable identity of a row (expansion + measured heights follow it across sorts). Default: index. */
   getRowKey?: (rowIndex: number) => number;
+  /** Accessible label applied as `aria-label` on the grid root. */
   ariaLabel?: string;
+  /** Callback invoked when a sortable column header button is clicked. */
   onSort?: (colIndex: number, event: MouseEvent) => void;
+  /** Callback invoked when a grid cell is clicked. */
   onCellClick?: (rowIndex: number, colIndex: number, event: MouseEvent) => void;
+  /** Callback invoked when the active (roving focus) cell changes. */
   onActiveCellChange?: (rowIndex: number, colIndex: number) => void;
   /** Called after each write phase. */
   onFrame?: (stats: Readonly<FrameStats>) => void;
@@ -82,9 +101,13 @@ interface Slot {
  *  3. write   — patch recycled row nodes + `translate3d` transforms in one pass
  */
 export class VirtualGrid {
+  /** Fenwick tree storing per-row heights in pixels. */
   readonly heights: FenwickTree;
+  /** Cross-browser scroll coordinate scaler clamping physical height. */
   readonly scaler: ScrollScaler;
+  /** Root element with `role="grid"`. */
   readonly root: HTMLElement;
+  /** Scrollable viewport element containing the spacer and row layer. */
   readonly viewport: HTMLElement;
 
   private readonly opts: VirtualGridOptions;
@@ -163,6 +186,11 @@ export class VirtualGrid {
     frameWorkMs: 0,
   };
 
+  /**
+   * Create and mount a new {@link VirtualGrid} inside `options.container`.
+   *
+   * @param options - Grid configuration and rendering callbacks.
+   */
   constructor(options: VirtualGridOptions) {
     this.opts = options;
     this.columns = options.columns.slice();
@@ -285,6 +313,7 @@ export class VirtualGrid {
 
   // ------------------------------------------------------------------ public API
 
+  /** Return the current logical row count. */
   getRowCount(): number {
     return this.rowCount;
   }
@@ -314,6 +343,12 @@ export class VirtualGrid {
     this.requestFrame();
   }
 
+  /**
+   * Return whether `rowIndex` is currently expanded.
+   *
+   * @param rowIndex - Zero-based row index.
+   * @returns `true` if the row is expanded.
+   */
   isExpanded(rowIndex: number): boolean {
     return this.expanded.has(this.getKey(rowIndex));
   }
@@ -361,6 +396,7 @@ export class VirtualGrid {
     this.requestFrame();
   }
 
+  /** Return the coordinates of the currently active (roving focus) cell. */
   getActiveCell(): { row: number; col: number } {
     return { row: this.activeRow, col: this.activeCol };
   }
@@ -385,10 +421,12 @@ export class VirtualGrid {
     if (cell && this.columns[colIndex]?.sortable) cell.setAttribute('aria-sort', direction);
   }
 
+  /** Return the latest frame rendering statistics snapshot. */
   getStats(): Readonly<FrameStats> {
     return this.stats;
   }
 
+  /** Cancel pending frames, disconnect observers, detach listeners, and remove DOM. */
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;

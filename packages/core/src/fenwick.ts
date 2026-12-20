@@ -16,6 +16,12 @@ export class FenwickTree {
   private total: number;
   private topBit: number;
 
+  /**
+   * Create a new Fenwick tree indexed over `size` rows.
+   *
+   * @param size - Initial number of rows.
+   * @param defaultHeight - Uniform initial height in pixels for every row. Defaults to `0`.
+   */
   constructor(size: number, defaultHeight = 0) {
     this.n = 0;
     this.total = 0;
@@ -33,6 +39,9 @@ export class FenwickTree {
   /**
    * Re-initialise to `size` rows. `heights` may be a constant or a per-row
    * function. Runs the O(N) in-place build (no N log N inserts).
+   *
+   * @param size - New number of rows.
+   * @param heights - Uniform height in pixels or per-row height callback.
    */
   reset(size: number, heights: number | ((index: number) => number)): void {
     if (!Number.isInteger(size) || size < 0) {
@@ -70,19 +79,35 @@ export class FenwickTree {
     this.topBit = size === 0 ? 0 : bit;
   }
 
-  /** Height of row `index`. O(1). */
+  /**
+   * Height of row `index`. O(1).
+   *
+   * @param index - Zero-based row index.
+   * @returns The row height in pixels, or `0` if out of range.
+   */
   get(index: number): number {
     return this.values[index] ?? 0;
   }
 
-  /** Set row `index` to `height`; returns the applied delta. O(log N). */
+  /**
+   * Set row `index` to `height`; returns the applied delta. O(log N).
+   *
+   * @param index - Zero-based row index.
+   * @param height - New row height in pixels.
+   * @returns The height delta (`height - previousHeight`).
+   */
   update(index: number, height: number): number {
     const delta = height - (this.values[index] ?? 0);
     if (delta !== 0) this.add(index, delta);
     return delta;
   }
 
-  /** Add `delta` to row `index`. O(log N). */
+  /**
+   * Add `delta` to row `index`. O(log N).
+   *
+   * @param index - Zero-based row index.
+   * @param delta - Pixel height delta to add.
+   */
   add(index: number, delta: number): void {
     if (index < 0 || index >= this.n) {
       throw new RangeError(`FenwickTree index ${index} out of range [0, ${this.n})`);
@@ -94,7 +119,12 @@ export class FenwickTree {
     for (let i = index + 1; i <= n; i += i & -i) tree[i] = (tree[i] ?? 0) + delta;
   }
 
-  /** Sum of heights of rows [0, index) — i.e. the top pixel offset of row `index`. O(log N). */
+  /**
+   * Sum of heights of rows [0, index) — i.e. the top pixel offset of row `index`. O(log N).
+   *
+   * @param index - Exclusive end row index.
+   * @returns Cumulative pixel offset before row `index`.
+   */
   prefixSum(index: number): number {
     let i = index > this.n ? this.n : index;
     let sum = 0;
@@ -106,7 +136,11 @@ export class FenwickTree {
     return sum;
   }
 
-  /** Total height of all rows. O(1). */
+  /**
+   * Total height of all rows. O(1).
+   *
+   * @returns Cached sum of all row heights in pixels.
+   */
   totalHeight(): number {
     return this.total;
   }
@@ -117,6 +151,9 @@ export class FenwickTree {
    *
    * Binary lifting: one top-down descent over the implicit tree, O(log N).
    * Assumes non-negative heights.
+   *
+   * @param offset - Virtual pixel offset from the top of the grid.
+   * @returns Zero-based row index containing `offset`.
    */
   findIndexByOffset(offset: number): number {
     const n = this.n;
@@ -139,7 +176,11 @@ export class FenwickTree {
     return pos >= n ? n - 1 : pos;
   }
 
-  /** Approximate retained bytes of the index (both flat arrays). */
+  /**
+   * Approximate retained bytes of the index (both flat arrays).
+   *
+   * @returns Total byte length of the backing `Float64Array` buffers.
+   */
   byteLength(): number {
     return this.tree.byteLength + this.values.byteLength;
   }

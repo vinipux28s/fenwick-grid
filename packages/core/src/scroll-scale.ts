@@ -22,6 +22,7 @@ export type ScrollMode = 'relative' | 'absolute';
  * No allocations; every method is O(1).
  */
 export class ScrollScaler {
+  /** Maximum CSS height allowed for the physical scroll spacer (px). */
   readonly maxPhysicalHeight: number;
   private _virtualTop = 0;
   private _virtualHeight = 0;
@@ -30,17 +31,25 @@ export class ScrollScaler {
   private lastPhysical = 0;
   private pendingPhysical = Number.NaN;
 
+  /**
+   * Create a new scroll scaler.
+   *
+   * @param maxPhysicalHeight - Physical spacer height cap in pixels. Defaults to {@link MAX_PHYSICAL_HEIGHT}.
+   */
   constructor(maxPhysicalHeight = MAX_PHYSICAL_HEIGHT) {
     if (!(maxPhysicalHeight > 0)) throw new RangeError('maxPhysicalHeight must be > 0');
     this.maxPhysicalHeight = maxPhysicalHeight;
   }
 
+  /** Current virtual scroll offset in pixels. */
   get virtualTop(): number {
     return this._virtualTop;
   }
+  /** Total virtual content height in pixels. */
   get virtualHeight(): number {
     return this._virtualHeight;
   }
+  /** Visible viewport height in pixels. */
   get viewportHeight(): number {
     return this._viewportHeight;
   }
@@ -52,13 +61,16 @@ export class ScrollScaler {
   get physicalTop(): number {
     return this.lastPhysical;
   }
+  /** Whether virtual height exceeds `maxPhysicalHeight` and scaling is active. */
   get scaled(): boolean {
     return this._virtualHeight > this.maxPhysicalHeight;
   }
+  /** Maximum scrollable virtual offset (`max(0, virtualHeight - viewportHeight)`). */
   get maxVirtualTop(): number {
     const m = this._virtualHeight - this._viewportHeight;
     return m > 0 ? m : 0;
   }
+  /** Maximum scrollable physical offset (`max(0, physicalHeight - viewportHeight)`). */
   get maxPhysicalTop(): number {
     const m = this._physicalHeight - this._viewportHeight;
     return m > 0 ? m : 0;
@@ -69,6 +81,12 @@ export class ScrollScaler {
     return this.scaled && mp > 0 ? this.maxVirtualTop / mp : 1;
   }
 
+  /**
+   * Update virtual content height and viewport height, clamping `virtualTop` if needed.
+   *
+   * @param virtualHeight - Total virtual content height in pixels.
+   * @param viewportHeight - Current visible viewport height in pixels.
+   */
   setMetrics(virtualHeight: number, viewportHeight: number): void {
     this._virtualHeight = virtualHeight > 0 ? virtualHeight : 0;
     this._viewportHeight = viewportHeight > 0 ? viewportHeight : 0;

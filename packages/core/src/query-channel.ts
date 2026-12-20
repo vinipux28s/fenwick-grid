@@ -1,12 +1,16 @@
 /** Minimal structural type of a `Worker` (or `MessagePort`). */
 export interface WorkerLike {
+  /** Post a message and optional transferable objects to the worker. */
   postMessage(message: unknown, transfer: Transferable[]): void;
+  /** Subscribe to incoming `message` events from the worker. */
   addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+  /** Unsubscribe a previously registered `message` event listener. */
   removeEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
 }
 
 /** Every request/response carries a monotonically increasing sequence id. */
 export interface Sequenced {
+  /** Monotonic sequence identifier used to discard stale responses. */
   seq: number;
 }
 
@@ -28,6 +32,11 @@ export class LatestQueryChannel<Req extends object, Res extends Sequenced> {
   private _discarded = 0;
   private readonly worker: WorkerLike;
 
+  /**
+   * Create a latest-wins channel wrapping `worker`.
+   *
+   * @param worker - Worker or `MessagePort`-compatible transport.
+   */
   constructor(worker: WorkerLike) {
     this.worker = worker;
     this.worker.addEventListener('message', this.onMessage);
@@ -43,7 +52,13 @@ export class LatestQueryChannel<Req extends object, Res extends Sequenced> {
     return this._discarded;
   }
 
-  /** Send a request; resolves with the response, or `null` if superseded. */
+  /**
+   * Send a request; resolves with the response, or `null` if superseded.
+   *
+   * @param payload - Message payload to send (a `seq` field is attached automatically).
+   * @param transfer - Optional transferable objects (e.g. `ArrayBuffer`) for zero-copy handoff.
+   * @returns The matching worker response, or `null` if a newer request superseded it.
+   */
   request(payload: Req, transfer: Transferable[] = []): Promise<Res | null> {
     const seq = ++this.seq;
     for (const [oldSeq, resolve] of this.pending) {
@@ -57,6 +72,7 @@ export class LatestQueryChannel<Req extends object, Res extends Sequenced> {
     });
   }
 
+  /** Detach the message listener and resolve all pending promises with `null`. */
   dispose(): void {
     this.worker.removeEventListener('message', this.onMessage);
     for (const resolve of this.pending.values()) resolve(null);
