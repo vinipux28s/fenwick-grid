@@ -1,5 +1,6 @@
 // Run in a disposable production checkout before packaging. Only public IDs enter files.
-const fs = require('node:fs');
+/* global fetch, AbortSignal */
+import fs from 'node:fs';
 const base = 'https://analytics.oleksandr-vinichenko.com';
 async function request(path, data) {
   const response = await fetch(base + '/api/' + path, {
