@@ -122,6 +122,16 @@ test.describe('fenwick-grid 1M-row live demo', () => {
     await page.locator('.fg-sort[data-col="5"]').click();
     await expect(page.locator('.fg-colheader[data-col="5"]')).toHaveAttribute('aria-sort', 'descending');
 
+    await input.fill('zzzzzzzzzzzzzz');
+    await expect(page.locator('#match-count')).toHaveText('0 rows');
+    await expect(page.locator('.fg-row:visible')).toHaveCount(0);
+    await input.fill('/[/');
+    await expect(page.locator('#match-count')).toHaveText('Invalid regex');
+    await expect(page.locator('.fg-row:visible')).toHaveCount(0);
+    await input.clear();
+    await expect(page.locator('#match-count')).toHaveText('1,000,000 rows');
+    await expect(page.locator('.fg-row:visible').first()).toBeVisible();
+
     expect(errors).toEqual([]);
   });
 

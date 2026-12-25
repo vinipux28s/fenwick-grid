@@ -458,4 +458,73 @@ describe('VirtualGrid concurrency, lifecycle, and DOM invariants', () => {
     grid.setRowCount(1_000_000);
     expect(grid.heights.size).toBe(101);
   });
+
+  it('enforces maxHeightCacheSize eviction bound and supports clearHeightCache()', () => {
+    const doc = new FakeDocument();
+    const container = doc.createElement('div');
+    const grid = new VirtualGrid({
+      container: container as unknown as HTMLElement,
+      columns: [{ id: 'a', header: 'A', width: '100px' }],
+      rowCount: 20,
+      estimatedRowHeight: 40,
+      maxHeightCacheSize: 3,
+      overscan: 0,
+      renderCell: (cell, r) => {
+        cell.textContent = String(r);
+      },
+    });
+    const vp = grid.viewport as unknown as FakeElement;
+    vp.clientHeight = 200;
+    vp.clientWidth = 600;
+    flushRaf();
+
+    const ro = FakeResizeObserver.instances[0]!;
+    const layer = vp.children[1]!;
+    // Measure 5 distinct rows (0..4) at 55px with maxHeightCacheSize = 3 -> oldest 2 (0, 1) are evicted.
+    for (let r = 0; r < 5; r++) {
+      const el = layer.children.find((node) => node.dataset.index === String(r))!;
+      ro.emit(el, 55);
+    }
+    flushRaf();
+
+    // Trigger rebuild via setRowCount: only the 3 most recent keys (2, 3, 4) retain 55px; 0 & 1 revert to 40px.
+    grid.setRowCount(20);
+    expect(grid.heights.get(0)).toBe(40);
+    expect(grid.heights.get(1)).toBe(40);
+    expect(grid.heights.get(2)).toBe(55);
+    expect(grid.heights.get(3)).toBe(55);
+    expect(grid.heights.get(4)).toBe(55);
+
+    grid.clearHeightCache(true);
+    expect(grid.heights.get(4)).toBe(40);
+    grid.destroy();
+  });
+
+  it('rebuilds uniform rows without scanning keys and forgets the learned height on clear', () => {
+    const doc = new FakeDocument();
+    let lookups = 0;
+    const grid = new VirtualGrid({
+      container: doc.createElement('div') as unknown as HTMLElement,
+      columns: [{ id: 'a', header: 'A', width: '100px' }],
+      rowCount: 1000,
+      estimatedRowHeight: 36,
+      getRowKey: (i) => { lookups++; return i; },
+      renderCell: (cell, row) => { cell.textContent = String(row); },
+    });
+    const vp = grid.viewport as unknown as FakeElement;
+    vp.clientHeight = 500;
+    flushRaf();
+    const ro = FakeResizeObserver.instances[0]!;
+    for (const row of vp.children[1]!.children) {
+      if (!row.hidden) ro.emit(row, 40);
+    }
+    flushRaf();
+    lookups = 0;
+    grid.setRowCount(999);
+    expect(lookups).toBe(0);
+    expect(grid.heights.totalHeight()).toBe(999 * 40);
+    grid.clearHeightCache(true);
+    expect(grid.heights.totalHeight()).toBe(999 * 36);
+    grid.destroy();
+  });
 });

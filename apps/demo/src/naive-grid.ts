@@ -175,9 +175,9 @@ export class NaiveGrid {
         row.appendChild(cell);
       }
       this.layer.appendChild(row);
-      // Anti-pattern 3: forced synchronous layout reads inside write loop.
+      // Anti-pattern 3: forced synchronous layout read inside write loop.
       const measured = row.offsetHeight;
-      row.dataset.h = String(row.getBoundingClientRect().height || measured);
+      row.dataset.h = String(measured);
       y += measured || NAIVE_ROW_HEIGHT;
     }
 

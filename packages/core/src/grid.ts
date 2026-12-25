@@ -61,6 +61,8 @@ export interface VirtualGridOptions {
   overscan?: number;
   /** Physical spacer cap (px). Default 15,000,000. */
   maxPhysicalHeight?: number;
+  /** Maximum cached measurements per state (collapsed or expanded). Default 65,536. */
+  maxHeightCacheSize?: number;
   /** Fill a cell for `rowIndex`. Called only when a row node is (re)assigned or refreshed. */
   renderCell: (cell: HTMLElement, rowIndex: number, colIndex: number, grid: VirtualGrid) => void;
   /** Fill the full-width detail area of an expanded row. */
@@ -81,6 +83,7 @@ export interface VirtualGridOptions {
 
 const IDLE_RESYNC_MS = 160;
 const RELATIVE_INPUT_WINDOW_MS = 600;
+const DEFAULT_MAX_HEIGHT_CACHE = 65_536;
 
 const now: () => number =
   typeof performance !== 'undefined' ? () => performance.now() : () => Date.now();
@@ -113,8 +116,11 @@ export class VirtualGrid {
   private readonly opts: VirtualGridOptions;
   private readonly columns: ColumnDef[];
   private readonly estimated: number;
+  private baseline: number;
+  private sampledBaseline = false;
   private minRow: number;
   private readonly overscan: number;
+  private readonly maxCacheSize: number;
   private readonly getKey: (rowIndex: number) => number;
   private readonly autoMinWidth: number;
   private readonly win: Window | null;
@@ -143,7 +149,7 @@ export class VirtualGrid {
   private measured = new Float64Array(0);
   private measuredRow = new Int32Array(0);
   private measuredVer = new Int32Array(0);
-  private hasMeasure = new Uint8Array(0);
+  private readonly pendingSlots = new Set<number>();
   private measureIdx = new Int32Array(0);
   private measureH = new Float64Array(0);
   private rangeStart = 0;
@@ -154,7 +160,6 @@ export class VirtualGrid {
   private rafId = 0;
   private scrollPending = false;
   private viewportDirty = true;
-  private measurePending = false;
   private forceResync = false;
   private idleResync = false;
   private idleTimer: ReturnType<typeof setTimeout> | 0 = 0;
@@ -215,11 +220,16 @@ export class VirtualGrid {
       options.minRowHeight > 0
         ? options.minRowHeight
         : this.estimated;
+    this.baseline = this.estimated;
     this.minRow = Math.max(1, initMin);
     this.overscan =
       options.overscan !== undefined && Number.isFinite(options.overscan)
         ? Math.max(0, Math.trunc(options.overscan))
         : 6;
+    this.maxCacheSize =
+      options.maxHeightCacheSize !== undefined && Number.isFinite(options.maxHeightCacheSize)
+        ? Math.max(0, Math.trunc(options.maxHeightCacheSize))
+        : DEFAULT_MAX_HEIGHT_CACHE;
     this.getKey = options.getRowKey ?? identity;
     this.rowCount = sanitizeRowCount(options.rowCount);
     this.autoMinWidth = computeMinColumnsWidth(this.columns);
@@ -360,8 +370,7 @@ export class VirtualGrid {
   refresh(): void {
     if (this.destroyed) return;
     this.bumpDataVersion();
-    this.measurePending = false;
-    this.hasMeasure.fill(0);
+    this.pendingSlots.clear();
     this.requestFrame();
   }
 
@@ -372,7 +381,7 @@ export class VirtualGrid {
     for (let s = 0; s < this.slotIndex.length; s++) {
       if (this.slotIndex[s] === rowIndex) {
         this.slotVersion[s] = 0;
-        this.hasMeasure[s] = 0;
+        this.pendingSlots.delete(s);
       }
     }
     this.requestFrame();
@@ -432,6 +441,23 @@ export class VirtualGrid {
       this.forceResync = true;
     }
     this.refresh();
+  }
+
+  /**
+   * Purge cached row height measurements (e.g. when replacing the underlying dataset).
+   *
+   * @param rebuild - When `true`, immediately resets the Fenwick tree back to `estimatedRowHeight` and schedules a re-render.
+   */
+  clearHeightCache(rebuild = false): void {
+    if (this.destroyed) return;
+    this.heightCache.clear();
+    this.expandedHeightCache.clear();
+    this.baseline = this.estimated;
+    this.sampledBaseline = false;
+    if (rebuild) {
+      this.rebuildHeights();
+      this.refresh();
+    }
   }
 
   /** Scroll so `rowIndex` is visible. */
@@ -591,8 +617,7 @@ export class VirtualGrid {
       this.measured[slot] = h;
       this.measuredRow[slot] = row;
       this.measuredVer[slot] = ver;
-      this.hasMeasure[slot] = 1;
-      this.measurePending = true;
+      this.pendingSlots.add(slot);
     }
     this.requestFrame();
   };
@@ -766,14 +791,12 @@ export class VirtualGrid {
       scaler.onScroll(physical, mode);
     }
 
-    if (this.measurePending) {
-      this.measurePending = false;
+    if (this.pendingSlots.size > 0) {
       let count = 0;
       let minObserved = this.minRow;
-      const slots = this.hasMeasure.length;
-      for (let s = 0; s < slots; s++) {
-        if (!this.hasMeasure[s]) continue;
-        this.hasMeasure[s] = 0;
+      let uniformHeight = 0;
+      let samples = 0;
+      for (const s of this.pendingSlots) {
         if (this.measuredVer[s] !== this.dataVersion) continue;
         const row = this.measuredRow[s] as number;
         if (row < 0 || row >= this.rowCount || this.slotIndex[s] !== row) continue;
@@ -783,12 +806,24 @@ export class VirtualGrid {
         this.measureH[count] = h;
         count++;
         const key = this.getKey(row);
+        if (!this.slotExpanded[s] && !this.sampledBaseline) {
+          if (samples++ === 0) uniformHeight = h;
+          else if (uniformHeight !== h) uniformHeight = 0;
+        }
         if (this.slotExpanded[s]) {
-          this.expandedHeightCache.set(key, h);
-        } else if (Math.abs(h - this.estimated) > 0.5) {
-          this.heightCache.set(key, h);
+          setBoundedCache(this.expandedHeightCache, key, h, this.maxCacheSize);
+        } else if (Math.abs(h - this.baseline) > 0.5) {
+          setBoundedCache(this.heightCache, key, h, this.maxCacheSize);
         } else if (this.heightCache.size > 0) {
           this.heightCache.delete(key);
+        }
+      }
+      this.pendingSlots.clear();
+      if (samples > 0) {
+        this.sampledBaseline = true;
+        if (samples >= 8 && uniformHeight > 0 && this.maxCacheSize > 0) {
+          this.baseline = uniformHeight;
+          this.heightCache.clear();
         }
       }
       if (count > 0) {
@@ -925,6 +960,7 @@ export class VirtualGrid {
         const slot = this.slots[s] as Slot;
         if (s === this.focusedSlot && slot.row.contains(active)) focusLost = true;
         slot.row.hidden = true;
+        slot.row.style.display = 'none';
         this.slotHidden[s] = 1;
         this.slotVersion[s] = 0;
         this.slotY[s] = Number.NaN;
@@ -949,6 +985,7 @@ export class VirtualGrid {
       }
       if (this.slotHidden[s]) {
         slot.row.hidden = false;
+        slot.row.style.display = 'grid';
         this.slotHidden[s] = 0;
       }
       const tabCol = index === this.activeRow ? this.activeCol : -1;
@@ -1043,7 +1080,7 @@ export class VirtualGrid {
         left: '0',
         width: '100%',
         minWidth: minWidthCss,
-        display: 'grid',
+        display: 'none',
         gridTemplateColumns: 'var(--fg-columns)',
         willChange: 'transform',
         contain: 'layout style',
@@ -1086,7 +1123,6 @@ export class VirtualGrid {
     this.measured = growFloat64(this.measured, needed, 0);
     this.measuredRow = growInt32(this.measuredRow, needed, -1);
     this.measuredVer = growInt32(this.measuredVer, needed, 0);
-    this.hasMeasure = growUint8(this.hasMeasure, needed, 0);
     this.measureIdx = new Int32Array(needed);
     this.measureH = new Float64Array(needed);
   }
@@ -1125,13 +1161,15 @@ export class VirtualGrid {
 
   private expectedHeightForKey(key: number): number {
     if (this.expanded.has(key)) {
-      return this.expandedHeightCache.get(key) ?? this.heightCache.get(key) ?? this.estimated;
+      return this.expandedHeightCache.get(key) ?? this.heightCache.get(key) ?? this.baseline;
     }
-    return this.heightCache.get(key) ?? this.estimated;
+    return this.heightCache.get(key) ?? this.baseline;
   }
 
   private rebuildHeights(): void {
-    const est = this.estimated;
+    // Learn once from a uniform first viewport. Use the new estimate only
+    // on rebuild so a measurement never shifts unseen rows mid-scroll.
+    const est = this.baseline;
     if (this.heightCache.size === 0 && (this.expanded.size === 0 || this.expandedHeightCache.size === 0)) {
       this.heights.reset(this.rowCount, est);
     } else {
@@ -1144,6 +1182,17 @@ export class VirtualGrid {
   private syncAriaRowCount(): void {
     this.root.setAttribute('aria-rowcount', String(this.rowCount + 1));
   }
+}
+
+function setBoundedCache(cache: Map<number, number>, key: number, value: number, maxEntries: number): void {
+  if (maxEntries <= 0) return;
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= maxEntries) {
+    const oldest = cache.keys().next();
+    if (!oldest.done) cache.delete(oldest.value);
+  }
+  cache.set(key, value);
 }
 
 function computeMinColumnsWidth(columns: readonly ColumnDef[]): number {

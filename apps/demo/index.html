@@ -106,7 +106,7 @@
       </section>
 
       <div id="chaos-banner" class="chaos-banner" hidden>
-        <strong>Naive Mode active:</strong> DOM recycling disabled, synchronous <code>offsetHeight</code> reads inside the write loop, and <code>top</code> positioning instead of GPU <code>translate3d</code> (bounded subset to keep the tab responsive). Click <em>Engine: Naive</em> to restore 60–120 fps.
+        <strong>Naive Mode (synthetic stress test):</strong> DOM recycling disabled (600-row unrecycled DOM window rebuilt on scroll), synchronous <code>offsetHeight</code> read inside the write loop, and <code>top</code> positioning instead of GPU <code>translate3d</code>. Scroll to observe layout thrashing, or click <em>Engine: Naive</em> to restore DOM recycling.
       </div>
 
       <main class="grid-shell">

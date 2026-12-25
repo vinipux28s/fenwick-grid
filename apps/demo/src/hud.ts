@@ -13,16 +13,31 @@ export interface HudSnapshotProvider {
 
 const SAMPLE_COUNT = 90;
 const HUD_INTERVAL_MS = 180;
-const FENWICK_PROBE_OPS = 256;
+const FENWICK_SAMPLE_INTERVAL_MS = 540;
+const FENWICK_PROBE_TABLE_SIZE = 2048;
+const FENWICK_MIN_WINDOW_MS = 1;
+const FENWICK_MAX_BATCHES = 16;
 
 const compactPx = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 const compactInt = new Intl.NumberFormat('en-US');
+
+/** Scrambled non-sequential probe fractions in (0, 1) to avoid artificial sequential cache prefetching. */
+const PROBE_FRACTIONS = (() => {
+  const table = new Float64Array(FENWICK_PROBE_TABLE_SIZE);
+  let seed = 0x9e3779b9;
+  for (let i = 0; i < FENWICK_PROBE_TABLE_SIZE; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    table[i] = Math.min(0.999999, Math.max(0.000001, seed / 4294967296));
+  }
+  return table;
+})();
 
 /**
  * Real-time Performance HUD backed exclusively by live measurements:
  *  - FPS & P95 frame time from actual requestAnimationFrame deltas
  *  - Active DOM row elements vs total virtual rows
- *  - Fenwick binary-lifting lookup latency (µs) probed on the live tree
+ *  - Fenwick binary-lifting lookup latency (µs) probed over randomized offsets with
+ *    batches >= 0.8 ms so browser Spectre timer coarsening (5–100 µs) cannot quantize to 0
  *  - Worker query execution time (ms)
  *  - Virtual scroll height vs clamped physical CSS height
  */
@@ -40,7 +55,8 @@ export class PerformanceHud {
   private deltaFilled = 0;
   private lastTs = 0;
   private lastPaint = 0;
-  private lastFenwickUs = 0;
+  private lastFenwickSample = 0;
+  private lastFenwickUs = -1;
   private rafId = 0;
   private destroyed = false;
 
@@ -61,6 +77,8 @@ export class PerformanceHud {
     this.deltaFilled = 0;
     this.lastTs = 0;
     this.lastPaint = 0;
+    this.lastFenwickSample = 0;
+    this.lastFenwickUs = -1;
   }
 
   destroy(): void {
@@ -82,13 +100,13 @@ export class PerformanceHud {
 
     if (ts - this.lastPaint >= HUD_INTERVAL_MS && this.deltaFilled > 0) {
       this.lastPaint = ts;
-      this.paint();
+      this.paint(ts);
     }
 
     this.rafId = requestAnimationFrame(this.tick);
   };
 
-  private paint(): void {
+  private paint(ts: number): void {
     const n = this.deltaFilled;
     let sum = 0;
     const sorted = new Float64Array(n);
@@ -116,18 +134,26 @@ export class PerformanceHud {
     const mode = this.provider.mode();
     const tree = this.provider.fenwickTree();
     if (mode === 'optimized' && tree && tree.size > 0) {
-      const totalH = Math.max(1, tree.totalHeight());
-      const step = totalH / FENWICK_PROBE_OPS;
-      let sink = 0;
-      const t0 = performance.now();
-      for (let i = 0; i < FENWICK_PROBE_OPS; i++) {
-        sink += tree.findIndexByOffset((i * step + 13) % totalH);
+      if (this.lastFenwickUs < 0 || ts - this.lastFenwickSample >= FENWICK_SAMPLE_INTERVAL_MS) {
+        this.lastFenwickSample = ts;
+        const totalH = Math.max(1, tree.totalHeight());
+        let sink = 0;
+        let ops = 0;
+        let batches = 0;
+        const t0 = performance.now();
+        let elapsedMs: number;
+        do {
+          for (let i = 0; i < FENWICK_PROBE_TABLE_SIZE; i++) {
+            sink += tree.findIndexByOffset(PROBE_FRACTIONS[i]! * totalH);
+          }
+          ops += FENWICK_PROBE_TABLE_SIZE;
+          batches++;
+          elapsedMs = performance.now() - t0;
+        } while (elapsedMs < FENWICK_MIN_WINDOW_MS && batches < FENWICK_MAX_BATCHES);
+        if (sink === -1) console.debug(sink);
+        this.lastFenwickUs = (elapsedMs * 1000) / ops;
       }
-      const elapsedMs = performance.now() - t0;
-      // Keep sink observable to prevent dead-code elimination.
-      if (sink === -1) console.debug(sink);
-      this.lastFenwickUs = (elapsedMs * 1000) / FENWICK_PROBE_OPS;
-      this.fenwickEl.textContent = `${this.lastFenwickUs.toFixed(2)} µs`;
+      this.fenwickEl.textContent = this.lastFenwickUs > 0 ? `${this.lastFenwickUs.toFixed(2)} µs` : "—";
       this.fenwickEl.className = 'hud-value hud-good';
     } else {
       this.fenwickEl.textContent = mode === 'naive' ? 'disabled' : '—';

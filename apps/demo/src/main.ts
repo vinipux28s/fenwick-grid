@@ -44,7 +44,6 @@ let workerElapsedMs: number | null = null;
 let mode: 'optimized' | 'naive' = 'optimized';
 let grid: VirtualGrid | null = null;
 let naiveGrid: NaiveGrid | null = null;
-let naiveTimer: ReturnType<typeof setInterval> | 0 = 0;
 let searchTimer: ReturnType<typeof setTimeout> | 0 = 0;
 
 // DOM refs
@@ -301,21 +300,12 @@ mustEl('btn-collapse-all').addEventListener('click', () => {
 function setMode(next: 'optimized' | 'naive'): void {
   if (next === mode) return;
   mode = next;
-  if (naiveTimer) {
-    clearInterval(naiveTimer);
-    naiveTimer = 0;
-  }
   if (mode === 'naive') {
     grid?.destroy();
     grid = null;
     const indices = viewIndices ?? buildIdentity(matchedCount);
     naiveGrid = new NaiveGrid(host, indices);
     hud.reset();
-    // Drive periodic layout thrashing via macrotask so clicks on the toggle stay responsive
-    // while the HUD shows the real FPS collapse from unrecycled DOM + offsetHeight reads.
-    naiveTimer = setInterval(() => {
-      naiveGrid?.forceThrashTick();
-    }, 32);
     chaosBtn.setAttribute('aria-pressed', 'true');
     chaosBtn.classList.add('is-naive');
     chaosLabelEl.textContent = 'Engine: Naive';
@@ -370,7 +360,6 @@ window.addEventListener('beforeunload', () => {
   hud.destroy();
   channel.dispose();
   worker.terminate();
-  if (naiveTimer) clearInterval(naiveTimer);
   grid?.destroy();
   naiveGrid?.destroy();
 });

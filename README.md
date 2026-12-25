@@ -6,6 +6,7 @@ Framework-free, **zero-dependency TypeScript virtual grid engine** that renders,
 - **GitLab (primary):** [gitlab.com/vinipux28/fenwick-grid](https://gitlab.com/vinipux28/fenwick-grid)
 - **GitHub (mirror):** [github.com/vinipux28s/fenwick-grid](https://github.com/vinipux28s/fenwick-grid)
 - **JSR package:** [@vinipux28/fenwick-grid](https://jsr.io/@vinipux28/fenwick-grid) (zero runtime dependencies)
+- **Roadmap:** [ROADMAP.md](./ROADMAP.md)
 
 ## Architecture
 
@@ -39,27 +40,30 @@ Browsers cap CSS box heights at roughly **17.8M px in Firefox** and **33.5M px i
 - **Absolute navigation (thumb drag, `Ctrl+End`, programmatic jumps):**
   `virtualTop = (physicalTop / maxPhysicalTop) * maxVirtualTop`
   Endpoints map **exactly**, guaranteeing row `#1,000,000` sits flush at the bottom of the viewport with no blank tail.
-- **Relative input (wheel, touch):** deltas apply **1:1** for native fine scrolling. If thumb drift reaches a physical edge before the virtual edge, remaining wheel deltas flow through `wheelAtEdge(deltaY)`, and on scroll-idle the thumb resyncs seamlessly.
+- **Relative input (wheel, touch):** deltas apply **1:1** for native fine scrolling. If thumb drift reaches a physical edge before the virtual edge, remaining wheel deltas flow through `wheelAtEdge(deltaY)`, and on scroll-idle the thumb resyncs.
 - **Scroll anchoring:** when a row *above* `virtualTop` changes height (via `ResizeObserver` or expansion), `applyHeightUpdates` shifts `virtualTop` by the exact delta so visible rows stay pixel-locked:
   `y_after = physicalTop + (prefixSum(r) + Δ) - (virtualTop + Δ) = y_before`.
 
 ## Verified Benchmarks
 
-Measured locally on Node `v26.13.0` / V8 `14.6.202.34-node.40` (`npm run bench`):
+Measured locally on Node `v26.13.0` / V8 `14.6.202.34-node.40` (`npm run bench`, median of 7 JIT-warmed trials over subpixel fractional + variable outlier heights):
 
-| Rows | Build (ms) | Index Mem (MB) | `prefixSum` Fenwick (µs) | `prefixSum` Linear (µs) | `findIndex` Fenwick (µs) | `findIndex` Linear (µs) | `update` Fenwick (µs) |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10,000 | 0.38 | 0.15 | 0.079 | 18.377 | 0.227 | 18.880 | 0.230 |
-| 100,000 | 3.01 | 1.53 | 0.038 | 180.632 | 0.180 | 179.829 | 0.061 |
-| 1,000,000 | 4.83 | 15.26 | 0.140 | 1886.836 | 0.390 | 1950.425 | 0.142 |
+| Rows | Build (ms) | Index Mem (MiB) | `prefixSum` Fenwick (µs) | `prefixSum` Linear (µs) | `findIndex` Fenwick (µs) | `findIndex` Linear (µs) | `update` Fenwick (µs) | `anchorUpdate` (µs) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 0.14 | 0.15 | 0.046 | 2.427 | 0.179 | 3.272 | 0.082 | 0.152 |
+| 100,000 | 0.77 | 1.53 | 0.034 | 23.850 | 0.212 | 31.864 | 0.082 | 0.165 |
+| 1,000,000 | 7.71 | 15.26 | 0.055 | 252.688 | 0.364 | 335.534 | 0.143 | 0.228 |
 
-**Worker Transferable handoff** (1,000,000-row `Uint32Array`, 4.00 MB):
-- Zero-copy Transferable: **0.025 ms**
-- Structured clone (copy): **1.418 ms**
-- Speedup: **57.8×**
+A Node worker returned a 4 MB array of one million indices. Across 25 warmed round trips per mode, the median was **0.013 ms** for transferring a reusable buffer. Allocating and copying the indices in the worker took **1.654 ms** including transfer or **2.641 ms** including structured cloning. These timings exclude search and sorting.
+
+## Height cache and worker lifecycle
+
+The grid retains up to `maxHeightCacheSize` measurements per expansion state (default 65,536). Set it to zero to disable caching. If the first measurement batch contains at least eight identical unexpanded heights and no other unexpanded height, subsequent rebuilds use that height as the estimate. Call `grid.clearHeightCache(true)` to restore the configured estimate and rebuild immediately.
+
+Use one `LatestQueryChannel` per worker or port. Superseded, disposed and faulted requests resolve to `null`. Synchronous posting failures reject the promise. The worker can still finish an earlier query.
 
 **Honest trade-offs:**
-- Storing two flat `Float64Array`s (`tree` + `values`) costs **~15.26 MB** for 1M rows (vs 8 MB for a single array). Keeping raw heights avoids an extra `prefixSum(i + 1) - prefixSum(i)` lookup inside `update` and `write`.
+- Storing two flat `Float64Array`s (`tree` + `values`) costs **~15.26 MiB** for 1M rows (vs 7.63 MiB for one array). Keeping raw heights avoids an extra `prefixSum(i + 1) - prefixSum(i)` lookup inside `update` and `write`.
 - In scaled mode (`> 15M px`), the scrollbar thumb position briefly drifts during long continuous wheel scrolls until scroll-idle resyncs it; this is intentional so wheel momentum is never interrupted.
 - Demo column sorting uses O(N) counting sort for categorical/integer fields and native `Uint32Array.sort` for float latencies.
 
@@ -120,7 +124,7 @@ npm run bench        # Run Fenwick vs linear & Transferable benchmarks
 
 ### JSR releases
 
-Match the version in `packages/core/jsr.json` and `packages/core/package.json`, then push the corresponding `vX.Y.Z` tag. When the tag reaches the GitHub mirror, [GitHub Actions](.github/workflows/publish-jsr.yml) checks both versions and publishes to JSR using OIDC. No npm token is required for JSR.
+Match the version in `packages/core/jsr.json` and `packages/core/package.json`, then push the corresponding `vX.Y.Z` tag. On tag pushes to GitHub, [GitHub Actions](.github/workflows/publish-jsr.yml) checks both versions and publishes to JSR using OIDC.
 
 GitLab also runs `publish-npm` on release tags. That job can fail independently of the JSR release.
 
