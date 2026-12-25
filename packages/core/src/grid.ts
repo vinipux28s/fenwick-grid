@@ -113,10 +113,13 @@ export class VirtualGrid {
   private readonly opts: VirtualGridOptions;
   private readonly columns: ColumnDef[];
   private readonly estimated: number;
-  private readonly minRow: number;
+  private minRow: number;
   private readonly overscan: number;
   private readonly getKey: (rowIndex: number) => number;
+  private readonly autoMinWidth: number;
+  private readonly win: Window | null;
 
+  private readonly headerGroup: HTMLElement;
   private readonly headerRow: HTMLElement;
   private readonly headerCells: HTMLElement[] = [];
   private readonly spacer: HTMLElement;
@@ -139,6 +142,7 @@ export class VirtualGrid {
   private rangeSlot = new Int32Array(0);
   private measured = new Float64Array(0);
   private measuredRow = new Int32Array(0);
+  private measuredVer = new Int32Array(0);
   private hasMeasure = new Uint8Array(0);
   private measureIdx = new Int32Array(0);
   private measureH = new Float64Array(0);
@@ -154,15 +158,18 @@ export class VirtualGrid {
   private forceResync = false;
   private idleResync = false;
   private idleTimer: ReturnType<typeof setTimeout> | 0 = 0;
-  private lastScrollEvent = 0;
-  private lastInput = 0;
+  private lastScrollEvent = Number.NEGATIVE_INFINITY;
+  private lastInput = Number.NEGATIVE_INFINITY;
+  private lastRelativeScroll = Number.NEGATIVE_INFINITY;
   private draggingThumb = false;
   private viewportH = 0;
   private viewportW = 0;
   private scrollLeft = 0;
   private appliedScrollLeft = -1;
   private appliedSpacer = -1;
+  private appliedGutter = -1;
   private pendingPhysicalWrite = -1;
+  private pendingScroll: { rowIndex: number; align: ScrollAlign } | null = null;
 
   // --- a11y / interaction state ---
   private activeRow = 0;
@@ -171,8 +178,9 @@ export class VirtualGrid {
   private focusedSlot = -1;
   private readonly expanded = new Set<number>();
   private readonly heightCache = new Map<number, number>();
+  private readonly expandedHeightCache = new Map<number, number>();
   private readonly ro: ResizeObserver;
-  private readonly stats: FrameStats = {
+  private statsSnapshot: Readonly<FrameStats> = Object.freeze({
     firstIndex: -1,
     lastIndex: -1,
     renderedRows: 0,
@@ -184,7 +192,7 @@ export class VirtualGrid {
     physicalTop: 0,
     scaled: false,
     frameWorkMs: 0,
-  };
+  });
 
   /**
    * Create and mount a new {@link VirtualGrid} inside `options.container`.
@@ -195,18 +203,32 @@ export class VirtualGrid {
     this.opts = options;
     this.columns = options.columns.slice();
     if (this.columns.length === 0) throw new Error('VirtualGrid needs at least one column');
-    this.estimated = options.estimatedRowHeight ?? 36;
-    this.minRow = Math.max(1, options.minRowHeight ?? this.estimated);
+    this.estimated =
+      options.estimatedRowHeight !== undefined &&
+      Number.isFinite(options.estimatedRowHeight) &&
+      options.estimatedRowHeight > 0
+        ? options.estimatedRowHeight
+        : 36;
+    const initMin =
+      options.minRowHeight !== undefined &&
+      Number.isFinite(options.minRowHeight) &&
+      options.minRowHeight > 0
+        ? options.minRowHeight
+        : this.estimated;
+    this.minRow = Math.max(1, initMin);
     this.overscan =
       options.overscan !== undefined && Number.isFinite(options.overscan)
         ? Math.max(0, Math.trunc(options.overscan))
         : 6;
     this.getKey = options.getRowKey ?? identity;
     this.rowCount = sanitizeRowCount(options.rowCount);
+    this.autoMinWidth = computeMinColumnsWidth(this.columns);
     this.heights = new FenwickTree(this.rowCount, this.estimated);
     this.scaler = new ScrollScaler(options.maxPhysicalHeight ?? MAX_PHYSICAL_HEIGHT);
 
     const doc = options.container.ownerDocument;
+    this.win = doc.defaultView;
+    const minWidthCss = `var(--fg-min-width, ${this.autoMinWidth}px)`;
     const root = doc.createElement('div');
     root.className = 'fg-root';
     root.setAttribute('role', 'grid');
@@ -235,6 +257,7 @@ export class VirtualGrid {
     Object.assign(headerRow.style, {
       display: 'grid',
       gridTemplateColumns: 'var(--fg-columns)',
+      minWidth: minWidthCss,
       willChange: 'transform',
     });
     this.columns.forEach((col, c) => {
@@ -273,7 +296,7 @@ export class VirtualGrid {
     const spacer = doc.createElement('div');
     spacer.className = 'fg-spacer';
     spacer.setAttribute('role', 'presentation');
-    Object.assign(spacer.style, { width: '1px', height: '0px', minWidth: 'var(--fg-min-width, 0px)' });
+    Object.assign(spacer.style, { width: '1px', height: '0px', minWidth: minWidthCss });
     const layer = doc.createElement('div');
     layer.className = 'fg-layer';
     layer.setAttribute('role', 'rowgroup');
@@ -282,7 +305,7 @@ export class VirtualGrid {
       top: '0',
       left: '0',
       width: '100%',
-      minWidth: 'var(--fg-min-width, 0px)',
+      minWidth: minWidthCss,
       height: '0',
     });
     viewport.append(spacer, layer);
@@ -291,6 +314,7 @@ export class VirtualGrid {
 
     this.root = root;
     this.viewport = viewport;
+    this.headerGroup = headerGroup;
     this.headerRow = headerRow;
     this.spacer = spacer;
     this.layer = layer;
@@ -307,8 +331,9 @@ export class VirtualGrid {
     root.addEventListener('click', this.onClick);
     root.addEventListener('focusin', this.onFocusIn);
     root.addEventListener('focus', this.onRootFocus);
-    doc.defaultView?.addEventListener('pointerup', this.onPointerUp);
-    doc.defaultView?.addEventListener('pointercancel', this.onPointerUp);
+    this.win?.addEventListener('pointerup', this.onPointerUp);
+    this.win?.addEventListener('pointercancel', this.onPointerUp);
+    this.win?.addEventListener('blur', this.onPointerUp);
 
     this.syncAriaRowCount();
     this.requestFrame();
@@ -323,6 +348,7 @@ export class VirtualGrid {
 
   /** Replace the row count (e.g. after filtering). Rebuilds the height index in O(N). */
   setRowCount(rowCount: number): void {
+    if (this.destroyed) return;
     this.rowCount = sanitizeRowCount(rowCount);
     this.rebuildHeights();
     if (this.activeRow >= this.rowCount) this.activeRow = Math.max(0, this.rowCount - 1);
@@ -332,7 +358,8 @@ export class VirtualGrid {
 
   /** Re-render every visible row on the next frame (data or ordering changed). */
   refresh(): void {
-    this.dataVersion++;
+    if (this.destroyed) return;
+    this.bumpDataVersion();
     this.measurePending = false;
     this.hasMeasure.fill(0);
     this.requestFrame();
@@ -340,8 +367,13 @@ export class VirtualGrid {
 
   /** Re-render a single row if it is on screen. */
   refreshRow(rowIndex: number): void {
+    if (this.destroyed) return;
+    if (!Number.isInteger(rowIndex) || rowIndex < 0 || rowIndex >= this.rowCount) return;
     for (let s = 0; s < this.slotIndex.length; s++) {
-      if (this.slotIndex[s] === rowIndex) this.slotVersion[s] = 0;
+      if (this.slotIndex[s] === rowIndex) {
+        this.slotVersion[s] = 0;
+        this.hasMeasure[s] = 0;
+      }
     }
     this.requestFrame();
   }
@@ -353,48 +385,80 @@ export class VirtualGrid {
    * @returns `true` if the row is expanded.
    */
   isExpanded(rowIndex: number): boolean {
+    if (!Number.isInteger(rowIndex) || rowIndex < 0 || rowIndex >= this.rowCount) return false;
     return this.expanded.has(this.getKey(rowIndex));
   }
 
   /** Toggle (or force) the expanded state of a row. Heights are re-measured and anchored. */
   toggleExpanded(rowIndex: number, force?: boolean): boolean {
-    if (rowIndex < 0 || rowIndex >= this.rowCount) return false;
+    if (this.destroyed) return false;
+    if (!Number.isInteger(rowIndex) || rowIndex < 0 || rowIndex >= this.rowCount) return false;
     const key = this.getKey(rowIndex);
-    const next = force ?? !this.expanded.has(key);
-    if (next) this.expanded.add(key);
-    else this.expanded.delete(key);
+    const was = this.expanded.has(key);
+    const next = force ?? !was;
+    if (next === was) return next;
+    if (next) {
+      this.expanded.add(key);
+    } else {
+      this.expanded.delete(key);
+      this.expandedHeightCache.delete(key);
+    }
+    // Immediately apply known target height for off-screen rows (and as initial estimate before ResizeObserver fires).
+    const targetHeight = this.expectedHeightForKey(key);
+    if (this.heights.get(rowIndex) !== targetHeight) {
+      this.syncViewportMetrics();
+      const anchored = applyHeightUpdates(this.heights, this.scaler.virtualTop, [rowIndex], [targetHeight], 1);
+      this.scaler.setMetrics(this.heights.totalHeight(), this.viewportH);
+      this.scaler.setVirtualTop(anchored);
+    }
     this.refreshRow(rowIndex);
     return next;
   }
 
   /** Collapse all rows. */
   collapseAll(): void {
+    if (this.destroyed) return;
+    if (this.expanded.size === 0) return;
+    this.syncViewportMetrics();
+    const prevTop = this.scaler.virtualTop;
+    const anchor = this.rowCount > 0 && prevTop > 0 ? this.heights.findIndexByOffset(prevTop) : 0;
+    const intra = this.rowCount > 0 ? Math.max(0, prevTop - this.heights.prefixSum(anchor)) : 0;
     this.expanded.clear();
+    this.expandedHeightCache.clear();
+    this.rebuildHeights();
+    if (this.rowCount > 0 && prevTop > 0) {
+      const clampedIntra = Math.min(intra, this.heights.get(anchor));
+      this.scaler.setVirtualTop(this.heights.prefixSum(anchor) + clampedIntra);
+      this.forceResync = true;
+    }
     this.refresh();
   }
 
   /** Scroll so `rowIndex` is visible. */
   scrollToIndex(rowIndex: number, align: ScrollAlign = 'start'): void {
-    if (this.rowCount === 0) return;
+    if (this.destroyed || this.rowCount === 0) return;
     const i = clampInt(rowIndex, 0, this.rowCount - 1);
-    const top = this.heights.prefixSum(i);
-    const h = this.heights.get(i);
+    this.syncViewportMetrics();
     const vh = this.viewportH;
-    const cur = this.scaler.virtualTop;
-    let target = top;
-    if (align === 'center') target = top - (vh - h) / 2;
-    else if (align === 'end') target = top + h - vh;
-    else if (align === 'nearest') {
-      if (top >= cur && top + h <= cur + vh) return;
-      target = top < cur ? top : top + h - vh;
+    if (vh <= 0 && align !== 'start') {
+      this.pendingScroll = { rowIndex: i, align };
+      this.requestFrame();
+      return;
     }
-    this.scrollToOffset(target);
+    this.pendingScroll = null;
+    const target = this.computeScrollTarget(i, align, vh);
+    if (target !== null) this.scrollToOffset(target);
   }
 
   /** Scroll to a virtual pixel offset. */
   scrollToOffset(virtualTop: number): void {
+    if (this.destroyed) return;
+    this.pendingScroll = null;
+    this.syncViewportMetrics();
+    const safeTop = Number.isFinite(virtualTop) ? virtualTop : virtualTop === Infinity ? Number.MAX_VALUE : 0;
     this.scaler.setMetrics(this.heights.totalHeight(), this.viewportH);
-    this.scaler.setVirtualTop(virtualTop);
+    this.scaler.setVirtualTop(safeTop);
+    this.lastRelativeScroll = Number.NEGATIVE_INFINITY;
     this.forceResync = true;
     this.requestFrame();
   }
@@ -406,7 +470,7 @@ export class VirtualGrid {
 
   /** Move the roving focus; scrolls the row into view and focuses its cell when `focus` is true. */
   setActiveCell(rowIndex: number, colIndex: number, focus = true): void {
-    if (this.rowCount === 0) return;
+    if (this.destroyed || this.rowCount === 0) return;
     const row = clampInt(rowIndex, 0, this.rowCount - 1);
     const col = clampInt(colIndex, 0, this.columns.length - 1);
     const changed = row !== this.activeRow || col !== this.activeCol;
@@ -420,37 +484,63 @@ export class VirtualGrid {
 
   /** Update `aria-sort` on a header. */
   setSortIndicator(colIndex: number, direction: SortDirection): void {
+    if (this.destroyed) return;
     const cell = this.headerCells[colIndex];
     if (cell && this.columns[colIndex]?.sortable) cell.setAttribute('aria-sort', direction);
   }
 
-  /** Return the latest frame rendering statistics snapshot. */
+  /** Return the latest immutable frame rendering statistics snapshot. */
   getStats(): Readonly<FrameStats> {
-    return this.stats;
+    return this.statsSnapshot;
   }
 
   /** Cancel pending frames, disconnect observers, detach listeners, and remove DOM. */
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
-    if (this.rafId) cancelAnimationFrame(this.rafId);
-    if (this.idleTimer) clearTimeout(this.idleTimer);
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = 0;
+    }
     this.ro.disconnect();
-    const win = this.root.ownerDocument.defaultView;
-    win?.removeEventListener('pointerup', this.onPointerUp);
-    win?.removeEventListener('pointercancel', this.onPointerUp);
+    this.viewport.removeEventListener('scroll', this.onScroll);
+    this.viewport.removeEventListener('wheel', this.onWheel);
+    this.viewport.removeEventListener('touchstart', this.onTouch);
+    this.viewport.removeEventListener('touchmove', this.onTouch);
+    this.viewport.removeEventListener('pointerdown', this.onPointerDown);
+    this.root.removeEventListener('keydown', this.onKeyDown);
+    this.root.removeEventListener('click', this.onClick);
+    this.root.removeEventListener('focusin', this.onFocusIn);
+    this.root.removeEventListener('focus', this.onRootFocus);
+    this.win?.removeEventListener('pointerup', this.onPointerUp);
+    this.win?.removeEventListener('pointercancel', this.onPointerUp);
+    this.win?.removeEventListener('blur', this.onPointerUp);
+    this.slots.length = 0;
+    this.slotOf.clear();
+    this.heightCache.clear();
+    this.expandedHeightCache.clear();
+    this.expanded.clear();
+    this.pendingScroll = null;
     this.root.remove();
   }
 
   // ------------------------------------------------------------------ events (no layout reads)
 
   private readonly onScroll = (): void => {
+    if (this.destroyed) return;
     this.lastScrollEvent = now();
     this.scrollPending = true;
+    this.pendingScroll = null;
     this.requestFrame();
   };
 
   private readonly onWheel = (e: WheelEvent): void => {
+    if (this.destroyed || e.ctrlKey) return;
+    this.draggingThumb = false;
     this.lastInput = now();
     if (!this.scaler.scaled) return;
     let dy = e.deltaY;
@@ -458,17 +548,24 @@ export class VirtualGrid {
     else if (e.deltaMode === 2) dy *= this.viewportH;
     if (this.scaler.wheelAtEdge(dy)) {
       this.lastScrollEvent = this.lastInput;
+      this.lastRelativeScroll = this.lastInput;
       this.requestFrame();
     }
   };
 
   private readonly onTouch = (): void => {
+    if (this.destroyed) return;
+    this.draggingThumb = false;
     this.lastInput = now();
   };
 
   private readonly onPointerDown = (e: PointerEvent): void => {
-    // Pointer on the vertical scrollbar gutter → absolute (thumb) mapping.
-    if (e.target === this.viewport && e.offsetX >= this.viewportW) this.draggingThumb = true;
+    if (this.destroyed || e.button !== 0 || e.target !== this.viewport) return;
+    // Pointer on the vertical scrollbar gutter (LTR right edge or RTL left edge) → absolute mapping.
+    if (this.viewportW > 0 && (e.offsetX >= this.viewportW || e.offsetX < 0)) {
+      this.draggingThumb = true;
+      this.lastRelativeScroll = Number.NEGATIVE_INFINITY;
+    }
   };
 
   private readonly onPointerUp = (): void => {
@@ -476,6 +573,7 @@ export class VirtualGrid {
   };
 
   private readonly onResize = (entries: ResizeObserverEntry[]): void => {
+    if (this.destroyed) return;
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i] as ResizeObserverEntry;
       if (entry.target === this.viewport) {
@@ -485,12 +583,14 @@ export class VirtualGrid {
       const slot = this.slotOf.get(entry.target);
       if (slot === undefined) continue;
       const row = this.slotIndex[slot] as number;
-      if (row < 0 || this.slotHidden[slot]) continue;
+      const ver = this.slotVersion[slot] as number;
+      if (row < 0 || this.slotHidden[slot] || ver !== this.dataVersion) continue;
       const box = entry.borderBoxSize;
       const h = box && box.length > 0 ? (box[0] as ResizeObserverSize).blockSize : entry.contentRect.height;
-      if (h <= 0) continue;
+      if (!(h > 0)) continue;
       this.measured[slot] = h;
       this.measuredRow[slot] = row;
+      this.measuredVer[slot] = ver;
       this.hasMeasure[slot] = 1;
       this.measurePending = true;
     }
@@ -498,6 +598,7 @@ export class VirtualGrid {
   };
 
   private readonly onClick = (e: MouseEvent): void => {
+    if (this.destroyed) return;
     const target = e.target as Element | null;
     if (!target) return;
     const sortBtn = target.closest('.fg-sort') as HTMLElement | null;
@@ -505,24 +606,28 @@ export class VirtualGrid {
       this.opts.onSort?.(Number(sortBtn.dataset.col), e);
       return;
     }
-    const cell = target.closest('[role="gridcell"]') as HTMLElement | null;
+    if (target.closest('.fg-detail')) return;
+    const cell = target.closest('.fg-cell[data-col]') as HTMLElement | null;
     const rowEl = cell?.parentElement;
     if (!cell || !rowEl) return;
     const slot = this.slotOf.get(rowEl);
     if (slot === undefined) return;
     const row = this.slotIndex[slot] as number;
     if (row < 0) return;
-    const col = Number(cell.dataset.col ?? this.activeCol);
+    const col = Number(cell.dataset.col);
+    if (!Number.isInteger(col) || col < 0 || col >= this.columns.length) return;
     this.setActiveCell(row, col, true);
     this.opts.onCellClick?.(row, col, e);
   };
 
   private readonly onFocusIn = (e: FocusEvent): void => {
+    if (this.destroyed) return;
     const rowEl = (e.target as Element | null)?.closest('.fg-row');
     this.focusedSlot = rowEl ? (this.slotOf.get(rowEl) ?? -1) : -1;
   };
 
   private readonly onRootFocus = (): void => {
+    if (this.destroyed) return;
     // Root holds focus while the active row is scrolled out; the write phase
     // hands focus back to the active cell once it is rendered again. Never
     // scrolls here (mouse users would be yanked back).
@@ -531,9 +636,14 @@ export class VirtualGrid {
   };
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
-    this.lastInput = now();
+    if (this.destroyed || e.defaultPrevented) return;
     const target = e.target as Element | null;
-    if (target && target.closest('.fg-header')) return;
+    if (target) {
+      if (target.closest('.fg-header') || target.closest('.fg-detail')) return;
+      if (isInteractiveDescendant(target)) return;
+    }
+    this.draggingThumb = false;
+    this.lastInput = now();
     if (this.rowCount === 0) return;
     const lastRow = this.rowCount - 1;
     const lastCol = this.columns.length - 1;
@@ -571,6 +681,7 @@ export class VirtualGrid {
         break;
       case 'Enter':
       case ' ':
+        if (typeof this.opts.renderDetail !== 'function') return;
         e.preventDefault();
         this.toggleExpanded(row);
         this.focusPending = true;
@@ -593,9 +704,11 @@ export class VirtualGrid {
 
   private readonly onIdleCheck = (): void => {
     this.idleTimer = 0;
+    if (this.destroyed) return;
     const quiet = now() - this.lastScrollEvent;
     if (quiet >= IDLE_RESYNC_MS) {
       this.idleResync = true;
+      this.lastRelativeScroll = Number.NEGATIVE_INFINITY;
       this.requestFrame();
     } else {
       this.idleTimer = setTimeout(this.onIdleCheck, IDLE_RESYNC_MS - quiet + 1);
@@ -610,9 +723,11 @@ export class VirtualGrid {
 
     // ---------------- 1. READ ----------------
     const vp = this.viewport;
+    let gutter = this.appliedGutter >= 0 ? this.appliedGutter : 0;
     if (this.viewportDirty) {
       this.viewportH = vp.clientHeight;
       this.viewportW = vp.clientWidth;
+      gutter = Math.max(0, vp.offsetWidth - vp.clientWidth - vp.clientLeft * 2);
     }
     const physical = vp.scrollTop;
     this.scrollLeft = vp.scrollLeft;
@@ -626,39 +741,64 @@ export class VirtualGrid {
     const tree = this.heights;
     scaler.setMetrics(tree.totalHeight(), this.viewportH);
 
+    if (this.pendingScroll && this.viewportH > 0 && this.rowCount > 0) {
+      const pending = this.pendingScroll;
+      this.pendingScroll = null;
+      const i = clampInt(pending.rowIndex, 0, this.rowCount - 1);
+      const targetOffset = this.computeScrollTarget(i, pending.align, this.viewportH);
+      if (targetOffset !== null) {
+        scaler.setVirtualTop(targetOffset);
+        this.forceResync = true;
+      }
+    }
+
     if (this.scrollPending) {
       this.scrollPending = false;
       const t = now();
+      const withinInput =
+        t - this.lastInput < RELATIVE_INPUT_WINDOW_MS || t - this.lastRelativeScroll < IDLE_RESYNC_MS;
       const mode: ScrollMode =
-        !this.draggingThumb &&
-        t - this.lastInput < RELATIVE_INPUT_WINDOW_MS &&
-        Math.abs(physical - scaler.physicalTop) < this.viewportH * 3
+        !this.draggingThumb && withinInput && Math.abs(physical - scaler.physicalTop) < this.viewportH * 3
           ? 'relative'
           : 'absolute';
+      if (mode === 'relative') this.lastRelativeScroll = t;
+      else this.lastRelativeScroll = Number.NEGATIVE_INFINITY;
       scaler.onScroll(physical, mode);
     }
 
     if (this.measurePending) {
       this.measurePending = false;
       let count = 0;
+      let minObserved = this.minRow;
       const slots = this.hasMeasure.length;
       for (let s = 0; s < slots; s++) {
         if (!this.hasMeasure[s]) continue;
         this.hasMeasure[s] = 0;
+        if (this.measuredVer[s] !== this.dataVersion) continue;
         const row = this.measuredRow[s] as number;
-        if (row < 0 || row >= this.rowCount) continue;
+        if (row < 0 || row >= this.rowCount || this.slotIndex[s] !== row) continue;
         const h = this.measured[s] as number;
+        if (h < minObserved) minObserved = h;
         this.measureIdx[count] = row;
         this.measureH[count] = h;
         count++;
         const key = this.getKey(row);
-        if (Math.abs(h - this.estimated) > 0.5) this.heightCache.set(key, h);
-        else if (this.heightCache.size > 0) this.heightCache.delete(key);
+        if (this.slotExpanded[s]) {
+          this.expandedHeightCache.set(key, h);
+        } else if (Math.abs(h - this.estimated) > 0.5) {
+          this.heightCache.set(key, h);
+        } else if (this.heightCache.size > 0) {
+          this.heightCache.delete(key);
+        }
       }
       if (count > 0) {
         const anchored = applyHeightUpdates(tree, scaler.virtualTop, this.measureIdx, this.measureH, count);
         scaler.setMetrics(tree.totalHeight(), this.viewportH);
         scaler.setVirtualTop(anchored);
+      }
+      if (minObserved < this.minRow) {
+        this.minRow = Math.max(1, Math.floor(minObserved));
+        this.ensurePool();
       }
     }
 
@@ -681,21 +821,24 @@ export class VirtualGrid {
     }
 
     // ---------------- 3. WRITE ----------------
-    this.write(physicalUsed, virtualTop);
+    this.write(physicalUsed, virtualTop, gutter);
+    if (this.destroyed) return;
 
-    const st = this.stats;
-    st.firstIndex = this.rangeCount > 0 ? this.rangeStart : -1;
-    st.lastIndex = this.rangeCount > 0 ? this.rangeStart + this.rangeCount - 1 : -1;
-    st.renderedRows = this.rangeCount;
-    st.poolSize = this.slots.length;
-    st.rowCount = this.rowCount;
-    st.virtualHeight = tree.totalHeight();
-    st.physicalHeight = scaler.physicalHeight;
-    st.virtualTop = virtualTop;
-    st.physicalTop = physicalUsed;
-    st.scaled = scaler.scaled;
-    st.frameWorkMs = now() - t0;
-    this.opts.onFrame?.(st);
+    const snapshot = Object.freeze({
+      firstIndex: this.rangeCount > 0 ? this.rangeStart : -1,
+      lastIndex: this.rangeCount > 0 ? this.rangeStart + this.rangeCount - 1 : -1,
+      renderedRows: this.rangeCount,
+      poolSize: this.slots.length,
+      rowCount: this.rowCount,
+      virtualHeight: tree.totalHeight(),
+      physicalHeight: scaler.physicalHeight,
+      virtualTop,
+      physicalTop: this.viewport.scrollTop,
+      scaled: scaler.scaled,
+      frameWorkMs: now() - t0,
+    });
+    this.statsSnapshot = snapshot;
+    this.opts.onFrame?.(snapshot);
   };
 
   /** Visible window + overscan, capped at the pool size. */
@@ -753,10 +896,14 @@ export class VirtualGrid {
     for (let f = 0; f < freeTop; f++) slotIndex[free[f] as number] = -1;
   }
 
-  private write(physicalTop: number, virtualTop: number): void {
+  private write(physicalTop: number, virtualTop: number, gutter: number): void {
     const scaler = this.scaler;
     const tree = this.heights;
 
+    if (gutter !== this.appliedGutter) {
+      this.appliedGutter = gutter;
+      this.headerGroup.style.paddingRight = `${gutter}px`;
+    }
     const spacerH = scaler.physicalHeight;
     if (spacerH !== this.appliedSpacer) {
       this.appliedSpacer = spacerH;
@@ -788,29 +935,29 @@ export class VirtualGrid {
     const start = this.rangeStart;
     const count = this.rangeCount;
     let y = physicalTop + tree.prefixSum(start) - virtualTop;
-    const version = this.dataVersion;
-    const activeRow = this.activeRow;
     let activeRendered = false;
     for (let k = 0; k < count; k++) {
       const s = this.rangeSlot[k] as number;
       const index = start + k;
       const slot = this.slots[s] as Slot;
-      if (this.slotVersion[s] !== version) {
-        if (s === this.focusedSlot && slot.row.contains(active) && index !== activeRow) focusLost = true;
+      const currentVersion = this.dataVersion;
+      if (this.slotVersion[s] !== currentVersion) {
+        if (s === this.focusedSlot && slot.row.contains(active) && index !== this.activeRow) focusLost = true;
+        this.slotVersion[s] = currentVersion;
         this.renderSlot(s, slot, index);
-        this.slotVersion[s] = version;
+        if (this.destroyed) return;
       }
       if (this.slotHidden[s]) {
         slot.row.hidden = false;
         this.slotHidden[s] = 0;
       }
-      const tabCol = index === activeRow ? this.activeCol : -1;
+      const tabCol = index === this.activeRow ? this.activeCol : -1;
       if (this.slotTabCol[s] !== tabCol) this.applyTabIndex(s, slot, tabCol);
       if (this.slotY[s] !== y) {
         this.slotY[s] = y;
         slot.row.style.transform = `translate3d(0,${y}px,0)`;
       }
-      if (index === activeRow) activeRendered = true;
+      if (index === this.activeRow) activeRendered = true;
       y += tree.get(index);
     }
 
@@ -819,8 +966,14 @@ export class VirtualGrid {
     const write = this.pendingPhysicalWrite;
     if (write >= 0) {
       this.pendingPhysicalWrite = -1;
-      scaler.notePhysicalWrite(write);
+      const beforeTop = this.viewport.scrollTop;
       this.viewport.scrollTop = write;
+      const actualTop = this.viewport.scrollTop;
+      if (Math.abs(actualTop - beforeTop) > 0) {
+        scaler.notePhysicalWrite(actualTop);
+      } else {
+        scaler.syncPhysicalTop(actualTop);
+      }
     }
 
     if (focusLost && !this.focusPending) {
@@ -828,7 +981,7 @@ export class VirtualGrid {
       this.focusedSlot = -1;
     }
     if ((this.focusPending || doc.activeElement === this.root) && activeRendered) {
-      const s = this.slotForRow(activeRow);
+      const s = this.slotForRow(this.activeRow);
       const cell = s >= 0 ? (this.slots[s] as Slot).cells[this.activeCol] : undefined;
       if (cell) {
         this.focusPending = false;
@@ -878,6 +1031,7 @@ export class VirtualGrid {
     const doc = this.root.ownerDocument;
     const frag = doc.createDocumentFragment();
     const hasDetail = typeof this.opts.renderDetail === 'function';
+    const minWidthCss = `var(--fg-min-width, ${this.autoMinWidth}px)`;
     for (let s = have; s < needed; s++) {
       const row = doc.createElement('div');
       row.className = 'fg-row';
@@ -888,6 +1042,7 @@ export class VirtualGrid {
         top: '0',
         left: '0',
         width: '100%',
+        minWidth: minWidthCss,
         display: 'grid',
         gridTemplateColumns: 'var(--fg-columns)',
         willChange: 'transform',
@@ -909,7 +1064,6 @@ export class VirtualGrid {
         detail = doc.createElement('div');
         detail.className = 'fg-detail';
         detail.setAttribute('role', 'gridcell');
-        detail.setAttribute('aria-colindex', '1');
         detail.setAttribute('aria-colspan', String(this.columns.length));
         detail.style.gridColumn = '1 / -1';
         detail.hidden = true;
@@ -931,19 +1085,58 @@ export class VirtualGrid {
     this.rangeSlot = new Int32Array(needed);
     this.measured = growFloat64(this.measured, needed, 0);
     this.measuredRow = growInt32(this.measuredRow, needed, -1);
+    this.measuredVer = growInt32(this.measuredVer, needed, 0);
     this.hasMeasure = growUint8(this.hasMeasure, needed, 0);
     this.measureIdx = new Int32Array(needed);
     this.measureH = new Float64Array(needed);
   }
 
+  private bumpDataVersion(): void {
+    this.dataVersion = this.dataVersion >= 0x7ffffffe ? 1 : this.dataVersion + 1;
+  }
+
+  private syncViewportMetrics(): void {
+    if (this.viewportDirty || this.viewportH <= 0) {
+      const ch = this.viewport.clientHeight;
+      const cw = this.viewport.clientWidth;
+      if (ch > 0 || cw > 0) {
+        this.viewportH = ch;
+        this.viewportW = cw;
+      }
+    }
+  }
+
+  private computeScrollTarget(rowIndex: number, align: ScrollAlign, vh: number): number | null {
+    const top = this.heights.prefixSum(rowIndex);
+    const h = this.heights.get(rowIndex);
+    const cur = this.scaler.virtualTop;
+    if (align === 'center') return top - (vh - h) / 2;
+    if (align === 'end') return top + h - vh;
+    if (align === 'nearest') {
+      if (h > vh) {
+        if (top <= cur && top + h >= cur + vh) return null;
+        return top;
+      }
+      if (top >= cur && top + h <= cur + vh) return null;
+      return top < cur ? top : top + h - vh;
+    }
+    return top;
+  }
+
+  private expectedHeightForKey(key: number): number {
+    if (this.expanded.has(key)) {
+      return this.expandedHeightCache.get(key) ?? this.heightCache.get(key) ?? this.estimated;
+    }
+    return this.heightCache.get(key) ?? this.estimated;
+  }
+
   private rebuildHeights(): void {
     const est = this.estimated;
-    const cache = this.heightCache;
-    if (cache.size === 0) {
+    if (this.heightCache.size === 0 && (this.expanded.size === 0 || this.expandedHeightCache.size === 0)) {
       this.heights.reset(this.rowCount, est);
     } else {
       const getKey = this.getKey;
-      this.heights.reset(this.rowCount, (i) => cache.get(getKey(i)) ?? est);
+      this.heights.reset(this.rowCount, (i) => this.expectedHeightForKey(getKey(i)));
     }
     this.scaler.setMetrics(this.heights.totalHeight(), this.viewportH);
   }
@@ -951,6 +1144,26 @@ export class VirtualGrid {
   private syncAriaRowCount(): void {
     this.root.setAttribute('aria-rowcount', String(this.rowCount + 1));
   }
+}
+
+function computeMinColumnsWidth(columns: readonly ColumnDef[]): number {
+  let total = 0;
+  for (let i = 0; i < columns.length; i++) {
+    const w = (columns[i] as ColumnDef).width.trim();
+    const px = /^(\d+(?:\.\d+)?)px$/i.exec(w) ?? /^minmax\(\s*(\d+(?:\.\d+)?)px\s*,/i.exec(w);
+    if (px) total += Number(px[1]);
+  }
+  return total;
+}
+
+function isInteractiveDescendant(el: Element): boolean {
+  if (el.classList.contains('fg-cell') || el.classList.contains('fg-row') || el.classList.contains('fg-root')) {
+    return false;
+  }
+  return (
+    el.closest('input, textarea, select, button, a[href], [contenteditable="true"], [contenteditable=""]') !==
+    null
+  );
 }
 
 function identity(i: number): number {

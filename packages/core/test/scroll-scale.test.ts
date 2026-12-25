@@ -114,4 +114,13 @@ describe('ScrollScaler at 1,000,000 rows x 40px (40M px virtual)', () => {
       expect(s.virtualFor(s.maxPhysicalTop)).toBe(total - VIEWPORT);
     }
   });
+
+  it('syncPhysicalTop clears stale pendingPhysical so clamped writes do not swallow user scrolls', () => {
+    const s = scaler1M();
+    s.notePhysicalWrite(500);
+    s.syncPhysicalTop(500);
+    const v0 = s.virtualTop;
+    s.onScroll(501, 'relative');
+    expect(s.virtualTop).toBe(v0 + 1);
+  });
 });

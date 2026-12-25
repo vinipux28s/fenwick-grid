@@ -179,6 +179,17 @@ export class ScrollScaler {
     this.lastPhysical = physicalTop;
   }
 
+  /**
+   * Synchronize `physicalTop` without arming echo suppression (used when the browser
+   * clamps or ignores a `scrollTop` write and therefore will not fire a `scroll` event).
+   *
+   * @param physicalTop - Actual `scrollTop` reported by the viewport element.
+   */
+  syncPhysicalTop(physicalTop: number): void {
+    this.pendingPhysical = Number.NaN;
+    this.lastPhysical = physicalTop;
+  }
+
   private clampVirtual(v: number): number {
     return this.clamp(v, this.maxVirtualTop);
   }

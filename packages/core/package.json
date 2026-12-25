@@ -1,6 +1,6 @@
 {
   "name": "fenwick-grid",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Zero-dependency TypeScript virtual grid engine: 1M variable-height rows, Fenwick-tree height index, browser height-cap scaling, DOM recycling, WAI-ARIA keyboard grid.",
   "license": "MIT",
   "author": "Oleksandr Vinichenko",

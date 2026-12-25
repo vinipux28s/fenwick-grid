@@ -76,6 +76,27 @@ test.describe('fenwick-grid 1M-row live demo', () => {
     expect(row1After!.y).toBeGreaterThan(row1Before!.y + 40);
     // Zero overlap: row 1 top >= row 0 bottom - 1px rounding tolerance.
     expect(row1After!.y).toBeGreaterThanOrEqual(row0After!.y + row0After!.height - 1);
+
+    // Clicking inside the expanded detail payload (e.g. to copy JSON text) must NOT collapse the row.
+    await row0.locator('.fg-detail').click();
+    await expect(row0).toHaveAttribute('aria-expanded', 'true');
+    await expect(row0.locator('.fg-detail')).toBeVisible();
+
+    // Jumping off-screen and clicking Collapse All must drop the ~300px expanded delta cleanly.
+    const expandedHud = await page.locator('#hud-height').innerText();
+    const expandedVirtualPx = Number(expandedHud.split('/')[0]!.replace(/[^\d]/g, ''));
+    expect(expandedVirtualPx).toBeGreaterThan(40_000_200);
+
+    await page.locator('#btn-jump-end').click();
+    await expect(page.locator('.fg-row[data-index="999999"]')).toBeVisible();
+    await page.locator('#btn-collapse-all').click();
+
+    await expect
+      .poll(async () => {
+        const txt = await page.locator('#hud-height').innerText();
+        return Number(txt.split('/')[0]!.replace(/[^\d]/g, ''));
+      })
+      .toBeLessThan(40_000_100);
   });
 
   test('Web Worker search filters 1M rows and updates count without console errors', async ({ page }) => {
