@@ -1,0 +1,12 @@
+{
+  "name": "fenwick-browser-comparison",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@tanstack/react-virtual": "3.15.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-virtuoso": "4.18.27",
+    "react-window": "2.5.7"
+  }
+}

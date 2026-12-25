@@ -1,0 +1,39 @@
+name: Browser comparison
+on:
+  workflow_dispatch:
+  push:
+    branches: [benchmark/browser-comparison]
+    paths:
+      - '.github/workflows/compare.yml'
+      - 'benchmarks/browser/*.mjs'
+      - 'benchmarks/browser/package*.json'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+      - run: npm ci --no-audit --no-fund
+      - run: npm ci --prefix benchmarks/browser --ignore-scripts --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - run: node benchmarks/browser/run.mjs
+        env:
+          REPLICA: ${{ matrix.replica }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: comparison-${{ matrix.replica }}
+          path: benchmarks/browser/dist/runner-*.json
+          if-no-files-found: error
