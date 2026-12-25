@@ -197,9 +197,12 @@ export class VirtualGrid {
     if (this.columns.length === 0) throw new Error('VirtualGrid needs at least one column');
     this.estimated = options.estimatedRowHeight ?? 36;
     this.minRow = Math.max(1, options.minRowHeight ?? this.estimated);
-    this.overscan = Math.max(0, options.overscan ?? 6);
+    this.overscan =
+      options.overscan !== undefined && Number.isFinite(options.overscan)
+        ? Math.max(0, Math.trunc(options.overscan))
+        : 6;
     this.getKey = options.getRowKey ?? identity;
-    this.rowCount = Math.max(0, options.rowCount | 0);
+    this.rowCount = sanitizeRowCount(options.rowCount);
     this.heights = new FenwickTree(this.rowCount, this.estimated);
     this.scaler = new ScrollScaler(options.maxPhysicalHeight ?? MAX_PHYSICAL_HEIGHT);
 
@@ -320,7 +323,7 @@ export class VirtualGrid {
 
   /** Replace the row count (e.g. after filtering). Rebuilds the height index in O(N). */
   setRowCount(rowCount: number): void {
-    this.rowCount = Math.max(0, rowCount | 0);
+    this.rowCount = sanitizeRowCount(rowCount);
     this.rebuildHeights();
     if (this.activeRow >= this.rowCount) this.activeRow = Math.max(0, this.rowCount - 1);
     this.syncAriaRowCount();
@@ -954,8 +957,15 @@ function identity(i: number): number {
   return i;
 }
 
+function sanitizeRowCount(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  return Math.min(0x7fffffff, Math.trunc(v));
+}
+
 function clampInt(v: number, min: number, max: number): number {
-  return v < min ? min : v > max ? max : v;
+  if (!Number.isFinite(v)) return v === Infinity ? max : min;
+  const n = Math.trunc(v);
+  return n < min ? min : n > max ? max : n;
 }
 
 function growInt32(src: Int32Array, size: number, fill: number): Int32Array<ArrayBuffer> {

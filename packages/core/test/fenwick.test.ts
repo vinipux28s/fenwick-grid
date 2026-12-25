@@ -103,12 +103,60 @@ describe('FenwickTree', () => {
     expect(() => empty.add(0, 1)).toThrow(RangeError);
   });
 
-  it('reset reuses storage and rebuilds correctly', () => {
-    const tree = new FenwickTree(100, 5);
+  it('reset reuses storage without leaking stale tail heights and validates bounds', () => {
+    const tree = new FenwickTree(100, 40);
     tree.reset(50, (i) => i);
     const oracle = new NaiveHeights(Array.from({ length: 50 }, (_, i) => i));
     for (let i = 0; i <= 50; i++) expect(tree.prefixSum(i)).toBe(oracle.prefix(i));
     expect(tree.size).toBe(50);
     expect(tree.byteLength()).toBeGreaterThan(0);
+    // Out-of-range indices inside the retained backing buffer must not leak stale heights.
+    expect(tree.get(75)).toBe(0);
+    expect(tree.get(-1)).toBe(0);
+    expect(tree.get(1.5)).toBe(0);
+    expect(tree.get(Number.NaN)).toBe(0);
+    expect(() => tree.update(75, 40)).toThrow(RangeError);
+    expect(() => tree.update(-1, 0)).toThrow(RangeError);
+    expect(() => tree.update(1.5, 10)).toThrow(RangeError);
+    expect(() => tree.update(Number.NaN, 10)).toThrow(RangeError);
+    expect(() => tree.add(1.5, 10)).toThrow(RangeError);
+    expect(() => tree.add(Number.NaN, 10)).toThrow(RangeError);
+    expect(() => tree.update(0, Number.NaN)).toThrow(RangeError);
+    expect(() => tree.update(0, -5)).toThrow(RangeError);
+    expect(() => tree.add(0, -100)).toThrow(RangeError);
+    expect(() => new FenwickTree(10, -1)).toThrow(RangeError);
+    expect(() => new FenwickTree(10, Number.NaN)).toThrow(RangeError);
+  });
+
+  it('terminates cleanly on non-integer, NaN, and infinite prefixSum/findIndexByOffset inputs', () => {
+    const tree = new FenwickTree(10, 40);
+    expect(tree.prefixSum(0.5)).toBe(0);
+    expect(tree.prefixSum(3.7)).toBe(120);
+    expect(tree.prefixSum(Number.NaN)).toBe(0);
+    expect(tree.prefixSum(Number.NEGATIVE_INFINITY)).toBe(0);
+    expect(tree.prefixSum(Number.POSITIVE_INFINITY)).toBe(400);
+    expect(tree.findIndexByOffset(Number.NaN)).toBe(0);
+    expect(tree.findIndexByOffset(Number.NEGATIVE_INFINITY)).toBe(0);
+    expect(tree.findIndexByOffset(Number.POSITIVE_INFINITY)).toBe(9);
+  });
+
+  it('preserves findIndexByOffset(prefixSum(i)) === i and totalHeight() === prefixSum(n) on subpixel heights', () => {
+    const n = 2000;
+    const tree = new FenwickTree(n, 0);
+    tree.reset(n, (i) => (i >= 400 && i < 420 ? 0 : 36.3 + (i % 7) * 0.1));
+    expect(tree.totalHeight()).toBe(tree.prefixSum(n));
+    for (let i = 0; i < n; i++) {
+      if (tree.get(i) === 0) continue;
+      const off = tree.prefixSum(i);
+      expect(tree.findIndexByOffset(off)).toBe(i);
+    }
+    for (let k = 0; k < 200; k++) {
+      tree.update((k * 13) % n, 24.7 + (k % 11) * (1 / 3));
+    }
+    expect(tree.totalHeight()).toBe(tree.prefixSum(n));
+    for (let i = 0; i < n; i++) {
+      if (tree.get(i) === 0) continue;
+      expect(tree.findIndexByOffset(tree.prefixSum(i))).toBe(i);
+    }
   });
 });

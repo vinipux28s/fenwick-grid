@@ -51,32 +51,37 @@ export class FenwickTree {
       this.tree = new Float64Array(size + 1);
       this.values = new Float64Array(size);
     } else {
-      this.tree.fill(0, 0, size + 1);
+      this.tree[0] = 0;
     }
     this.n = size;
     const tree = this.tree;
     const values = this.values;
-    let total = 0;
     if (typeof heights === 'number') {
+      if (!Number.isFinite(heights) || heights < 0) {
+        throw new RangeError(`FenwickTree height must be a finite non-negative number, got ${heights}`);
+      }
       values.fill(heights, 0, size);
       for (let i = 1; i <= size; i++) tree[i] = heights;
-      total = heights * size;
     } else {
       for (let i = 0; i < size; i++) {
         const h = heights(i);
+        if (!Number.isFinite(h) || h < 0) {
+          throw new RangeError(
+            `FenwickTree height at index ${i} must be a finite non-negative number, got ${h}`,
+          );
+        }
         values[i] = h;
         tree[i + 1] = h;
-        total += h;
       }
     }
     for (let i = 1; i <= size; i++) {
       const parent = i + (i & -i);
       if (parent <= size) tree[parent] += tree[i];
     }
-    this.total = total;
     let bit = 1;
     while (bit * 2 <= size) bit *= 2;
     this.topBit = size === 0 ? 0 : bit;
+    this.total = this.rawPrefixSum(size);
   }
 
   /**
@@ -86,7 +91,8 @@ export class FenwickTree {
    * @returns The row height in pixels, or `0` if out of range.
    */
   get(index: number): number {
-    return this.values[index] ?? 0;
+    if (!Number.isInteger(index) || index < 0 || index >= this.n) return 0;
+    return this.values[index] as number;
   }
 
   /**
@@ -97,8 +103,14 @@ export class FenwickTree {
    * @returns The height delta (`height - previousHeight`).
    */
   update(index: number, height: number): number {
-    const delta = height - (this.values[index] ?? 0);
-    if (delta !== 0) this.add(index, delta);
+    if (!Number.isInteger(index) || index < 0 || index >= this.n) {
+      throw new RangeError(`FenwickTree index ${index} out of range [0, ${this.n})`);
+    }
+    if (!Number.isFinite(height) || height < 0) {
+      throw new RangeError(`FenwickTree height must be a finite non-negative number, got ${height}`);
+    }
+    const delta = height - (this.values[index] as number);
+    if (delta !== 0) this.applyUpdate(index, height, delta);
     return delta;
   }
 
@@ -109,14 +121,17 @@ export class FenwickTree {
    * @param delta - Pixel height delta to add.
    */
   add(index: number, delta: number): void {
-    if (index < 0 || index >= this.n) {
+    if (!Number.isInteger(index) || index < 0 || index >= this.n) {
       throw new RangeError(`FenwickTree index ${index} out of range [0, ${this.n})`);
     }
-    this.values[index] = (this.values[index] ?? 0) + delta;
-    this.total += delta;
-    const tree = this.tree;
-    const n = this.n;
-    for (let i = index + 1; i <= n; i += i & -i) tree[i] = (tree[i] ?? 0) + delta;
+    if (!Number.isFinite(delta)) {
+      throw new RangeError(`FenwickTree delta must be a finite number, got ${delta}`);
+    }
+    const next = (this.values[index] as number) + delta;
+    if (!Number.isFinite(next) || next < 0) {
+      throw new RangeError(`FenwickTree resulting height must be a finite non-negative number, got ${next}`);
+    }
+    if (delta !== 0) this.applyUpdate(index, next, delta);
   }
 
   /**
@@ -126,14 +141,9 @@ export class FenwickTree {
    * @returns Cumulative pixel offset before row `index`.
    */
   prefixSum(index: number): number {
-    let i = index > this.n ? this.n : index;
-    let sum = 0;
-    const tree = this.tree;
-    while (i > 0) {
-      sum += tree[i] ?? 0;
-      i -= i & -i;
-    }
-    return sum;
+    if (!(index > 0) || this.n === 0) return 0;
+    if (index >= this.n) return this.total;
+    return this.rawPrefixSum(Math.floor(index));
   }
 
   /**
@@ -157,23 +167,68 @@ export class FenwickTree {
    */
   findIndexByOffset(offset: number): number {
     const n = this.n;
-    if (n === 0) return 0;
-    if (offset <= 0) return 0;
+    if (n === 0 || !(offset > 0)) return 0;
+    if (offset >= this.total) return n - 1;
     const tree = this.tree;
     let pos = 0;
     let remaining = offset;
-    for (let step = this.topBit; step > 0; step >>= 1) {
+    for (let step = this.topBit; step > 0; step = Math.floor(step / 2)) {
       const next = pos + step;
       if (next <= n) {
-        const t = tree[next] ?? 0;
+        const t = tree[next] as number;
         if (t <= remaining) {
           pos = next;
           remaining -= t;
         }
       }
     }
+    if (pos >= n) return n - 1;
+    const eps = 64 * Number.EPSILON * offset;
+    if (remaining <= eps && pos > 0 && this.rawPrefixSum(pos) > offset) {
+      let lo = 0;
+      let hi = pos - 1;
+      while (lo < hi) {
+        const mid = lo + Math.floor((hi - lo + 1) / 2);
+        if (this.rawPrefixSum(mid) <= offset) lo = mid;
+        else hi = mid - 1;
+      }
+      return lo;
+    }
+    if (remaining + eps >= (this.values[pos] as number) && this.rawPrefixSum(pos + 1) <= offset) {
+      pos++;
+      if (pos >= n) return n - 1;
+      if ((this.values[pos] as number) === 0) {
+        let lo = pos;
+        let hi = n;
+        while (lo < hi) {
+          const mid = lo + Math.floor((hi - lo + 1) / 2);
+          if (this.rawPrefixSum(mid) <= offset) lo = mid;
+          else hi = mid - 1;
+        }
+        return lo >= n ? n - 1 : lo;
+      }
+    }
     // `pos` rows fit entirely at or before `offset`; row `pos` contains it.
-    return pos >= n ? n - 1 : pos;
+    return pos;
+  }
+
+  private applyUpdate(index: number, nextHeight: number, delta: number): void {
+    this.values[index] = nextHeight;
+    const tree = this.tree;
+    const n = this.n;
+    for (let i = index + 1; i <= n; i += i & -i) tree[i] = (tree[i] as number) + delta;
+    this.total = this.rawPrefixSum(n);
+  }
+
+  private rawPrefixSum(index: number): number {
+    let i = index;
+    let sum = 0;
+    const tree = this.tree;
+    while (i > 0) {
+      sum += tree[i] as number;
+      i -= i & -i;
+    }
+    return sum;
   }
 
   /**

@@ -22,14 +22,20 @@ export function applyHeightUpdates(
   heights: ArrayLike<number>,
   count: number = indices.length,
 ): number {
-  if (count === 0 || tree.size === 0) return virtualTop;
-  const anchor = virtualTop > 0 ? tree.findIndexByOffset(virtualTop) : 0;
+  const baseTop = Number.isFinite(virtualTop) ? virtualTop : 0;
+  const limit = Number.isFinite(count)
+    ? Math.min(Math.max(0, Math.trunc(count)), indices.length, heights.length)
+    : 0;
+  if (limit === 0 || tree.size === 0) return baseTop;
+  const anchor = baseTop > 0 ? tree.findIndexByOffset(baseTop) : 0;
   let shift = 0;
-  for (let k = 0; k < count; k++) {
+  for (let k = 0; k < limit; k++) {
     const index = indices[k] as number;
-    if (index < 0 || index >= tree.size) continue;
-    const delta = tree.update(index, heights[k] as number);
+    const height = heights[k] as number;
+    if (!Number.isInteger(index) || index < 0 || index >= tree.size) continue;
+    if (!Number.isFinite(height) || height < 0) continue;
+    const delta = tree.update(index, height);
     if (delta !== 0 && index < anchor) shift += delta;
   }
-  return virtualTop + shift;
+  return baseTop + shift;
 }
