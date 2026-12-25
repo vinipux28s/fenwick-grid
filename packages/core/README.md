@@ -1,11 +1,11 @@
 # fenwick-grid
 
-Zero-dependency TypeScript virtual grid engine capable of rendering, scrolling, resizing, sorting, and filtering **1,000,000 variable-height rows at 60–120 fps** with constant DOM size and WAI-ARIA keyboard navigation.
+A TypeScript grid with variable row heights, DOM recycling and keyboard navigation. The demo uses a worker to sort and filter one million records.
 
 - **0 runtime dependencies**
 - ESM + `.d.ts` (`"sideEffects": false`)
 - **O(log N)** Fenwick tree height index with single-descent **binary lifting** lookup
-- **Cross-browser scroll scaling** clamped at `15,000,000 px` (bypasses Firefox ~17.8M px and Chromium ~33.5M px caps)
+- **Cross-browser scroll scaling** clamped at `15,000,000 px` to stay within browser layout limits
 - **Strict rAF Read → Compute → Write** scheduler with DOM node recycling & GPU `translate3d` positioning
 - **Scroll anchoring** via exact height deltas when rows above the viewport resize
 
@@ -44,20 +44,26 @@ const grid = new VirtualGrid({
 | `VirtualGrid` | Full DOM-recycling virtual grid with `ResizeObserver`, rAF phase separation, WAI-ARIA semantics, and keyboard navigation (`Arrows`, `PageUp/Down`, `Home/End`, `Ctrl+Home/End`, `Enter/Space`). |
 | `FenwickTree` | Flat `Float64Array` Binary Indexed Tree: `reset` (O(N)), `update`/`add` (O(log N)), `prefixSum` (O(log N)), `findIndexByOffset` (O(log N) binary lifting), `totalHeight` (O(1)). |
 | `ScrollScaler` | Maps physical scroll space clamped at `MAX_PHYSICAL_HEIGHT` (`15_000_000 px`) to arbitrary virtual heights while preserving 1:1 wheel deltas and exact endpoint reachability. |
-| `applyHeightUpdates` | Applies batched height changes and returns the scroll-anchored virtual offset so viewport content never jumps. |
+| `applyHeightUpdates` | Applies batched height changes and returns the scroll-anchored virtual offset to compensate for changes above the viewport. |
 | `LatestQueryChannel` | Uses sequence numbers to discard stale worker responses. Supports transferable `Uint32Array` indices. |
 
-## Benchmarks
+## Browser benchmarks
 
-Measured on Node `v26.13.0` / V8 `14.6.202.34-node.40` (`node benchmarks/run.mjs`, median of 7 JIT-warmed trials over subpixel fractional + variable outlier heights):
+**Both Fenwick releases left gaps in the variable-height test, even after scrolling stopped.** At 24,000 px, v0.1.5 showed zero-based row 590 where the known heights put row 600. All three React integrations showed row 600. The lower Fenwick timings for this workload include incorrect layouts.
 
-| Rows | Build (ms) | Index Mem (MiB) | `prefixSum` Fenwick (µs) | `prefixSum` Linear (µs) | `findIndex` Fenwick (µs) | `findIndex` Linear (µs) | `update` Fenwick (µs) | `anchorUpdate` (µs) |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10,000 | 0.14 | 0.15 | 0.046 | 2.427 | 0.179 | 3.272 | 0.082 | 0.152 |
-| 100,000 | 0.77 | 1.53 | 0.034 | 23.850 | 0.212 | 31.864 | 0.082 | 0.165 |
-| 1,000,000 | 7.71 | 15.26 | 0.055 | 252.688 | 0.364 | 335.534 | 0.143 | 0.228 |
+[GitHub Actions run 51854992113](https://github.com/vinipux28s/fenwick-grid/actions/runs/51854992113) used three Ubuntu runners, five trials per runner and 100,000 rows in headless Chromium. Times are median main-thread milliseconds per 120 px scroll step, aggregated from the three runner medians. React costs are included. The final column measures a separate jump to the bottom of one million fixed 40 px rows.
 
-A Node worker returned a 4 MB array of one million indices. Across 25 warmed round trips per mode, the median was **0.013 ms** for transferring a reusable buffer. Allocating and copying the indices in the worker took **1.654 ms** including transfer or **2.641 ms** including structured cloning. These timings exclude search and sorting.
+| Implementation | Fixed ms/step | Variable ms/step | Incomplete variable viewports after settling | Reached row 1,000,000 |
+| --- | ---: | ---: | ---: | ---: |
+| Fenwick Grid 0.1.0 | 0.908 | 0.988 | 30/30 | 3/3 |
+| Fenwick Grid 0.1.5 | 0.913 | 1.033 | 30/30 | 3/3 |
+| TanStack Virtual 3.15.4 | 1.041 | 1.340 | 0/30 | 0/3 |
+| react-window 2.5.7 | 1.109 | 1.643 | 0/30 | 0/3 |
+| React Virtuoso 4.18.27 | 1.100 | 1.252 | 0/30 | 0/3 |
+
+All fixed-height trials passed the coverage checks. Fenwick Grid 0.1.0 and 0.1.5 differed by 0.005 ms per fixed-height step. In the million-row test, Chromium capped the unscaled adapters at 33,554,432 px. Fenwick Grid mapped the full range onto a 15,000,000 px spacer. The test used the native scrollbar and excluded library-specific jump APIs.
+
+See the [method and limitations](https://github.com/vinipux28s/fenwick-grid/blob/main/benchmarks/browser/README.md) and [per-runner results](https://github.com/vinipux28s/fenwick-grid/blob/main/benchmarks/browser/RESULTS.md) for mounting costs, geometry checks and raw measurements. The browser recorded work on the main thread without measuring displayed FPS.
 
 ## Height cache and worker lifecycle
 
