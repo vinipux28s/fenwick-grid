@@ -234,6 +234,16 @@ class FakeResizeObserver {
   observe(target: unknown): void {
     this.observed.add(target);
   }
+  private readonly lastSize = new Map<unknown, number>();
+  unobserve(target: unknown): void {
+    this.observed.delete(target);
+    this.lastSize.delete(target);
+  }
+  deliverIfResized(target: unknown, height: number): void {
+    if (!this.observed.has(target) || this.lastSize.get(target) === height) return;
+    this.lastSize.set(target, height);
+    this.emit(target, height);
+  }
   disconnect(): void {
     this.disconnected = true;
     this.observed.clear();
@@ -525,6 +535,32 @@ describe('VirtualGrid concurrency, lifecycle, and DOM invariants', () => {
     expect(grid.heights.totalHeight()).toBe(999 * 40);
     grid.clearHeightCache(true);
     expect(grid.heights.totalHeight()).toBe(999 * 36);
+    grid.destroy();
+  });
+
+  it('measures a recycled 32px box even when the new row still has a 40px estimate', () => {
+    const doc = new FakeDocument();
+    const grid = new VirtualGrid({
+      container: doc.createElement('div') as unknown as HTMLElement,
+      columns: [{ id: 'value', header: 'Value', width: '1fr' }],
+      rowCount: 100, estimatedRowHeight: 40, minRowHeight: 32, overscan: 0,
+      renderCell: cell => { cell.style.height = '32px'; },
+    });
+    const vp = grid.viewport as unknown as FakeElement;
+    vp.clientHeight = 96;
+    flushRaf();
+    const ro = FakeResizeObserver.instances[0]!;
+    const slots = vp.children[1]!.children.filter(row => !row.hidden);
+    for (const row of slots) ro.deliverIfResized(row, 32);
+    flushRaf();
+    grid.scrollToIndex(20);
+    flushRaf();
+    const recycled = slots.find(row => !row.hidden && Number(row.dataset.index) >= 20)!;
+    const index = Number(recycled.dataset.index);
+    expect(grid.heights.get(index)).toBe(40);
+    ro.deliverIfResized(recycled, 32);
+    flushRaf();
+    expect(grid.heights.get(index)).toBe(32);
     grid.destroy();
   });
 });

@@ -7,7 +7,8 @@ const runs = process.argv.slice(2).map(path => {
   return JSON.parse(path.endsWith('.gz') ? gunzipSync(bytes) : bytes);
 }).sort((a, b) => a.runner - b.runner);
 const labels = {
-  '0.1.0': 'Fenwick Grid 0.1.0', '0.1.5': 'Fenwick Grid 0.1.5',
+  ...(runs[0]?.refs['0.1.0'] ? { '0.1.0': 'Fenwick Grid 0.1.0' } : { candidate: 'Fenwick Grid candidate' }),
+  '0.1.5': 'Fenwick Grid 0.1.5',
   tanstack: 'TanStack Virtual', window: 'react-window', virtuoso: 'React Virtuoso'
 };
 const names = Object.keys(labels);

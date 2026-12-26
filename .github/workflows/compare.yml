@@ -33,6 +33,7 @@ jobs:
         env:
           REPLICA: ${{ matrix.replica }}
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: comparison-${{ matrix.replica }}
           path: benchmarks/browser/dist/runner-*.json

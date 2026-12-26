@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { List, useDynamicRowHeight } from 'react-window';
 import { Virtuoso } from 'react-virtuoso';
-import { VirtualGrid as Original } from './dist/0.1.0/grid.ts';
+import { VirtualGrid as Candidate } from '../../packages/core/src/grid.ts';
 import { VirtualGrid as Current } from './dist/0.1.5/grid.ts';
 
 const { document } = globalThis;
@@ -52,7 +52,7 @@ function VirtuosoList({ count }) {
 }
 
 const components = { tanstack: TanStack, window: WindowList, virtuoso: VirtuosoList };
-const grids = { '0.1.0': Original, '0.1.5': Current };
+const grids = { '0.1.5': Current, candidate: Candidate };
 const frame = () => new Promise(resolve => globalThis.requestAnimationFrame(resolve));
 let scroller;
 

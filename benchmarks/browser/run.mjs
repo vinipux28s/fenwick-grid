@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { cpus, release } from 'node:os';
@@ -7,7 +8,6 @@ import { chromium } from '@playwright/test';
 process.chdir(new URL('.', import.meta.url).pathname);
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
 const refs = {
-  '0.1.0': 'dec0d37de5fab8baa6cad725f0bab18e46b2914c',
   '0.1.5': '553a4f9d9fa804d2ecddb2a2d28d8ffc05aed6b5'
 };
 for (const [v, sha] of Object.entries(refs)) {
@@ -23,12 +23,12 @@ await build({
   build: { outDir: 'dist/app', lib: { entry: 'adapters.mjs', formats: ['iife'], name: 'Comparison', fileName: () => 'app.js' } }
 });
 const browser = await chromium.launch();
-const names = [...Object.keys(refs), 'tanstack', 'window', 'virtuoso'];
+const names = [...Object.keys(refs), 'candidate', 'tanstack', 'window', 'virtuoso'];
 const quick = process.argv.includes('--quick');
 const steps = quick ? 12 : 90;
 const runner = Number(process.env.REPLICA ?? 0);
 const data = {
-  commit: git('rev-parse', 'HEAD'), refs, runner, steps, cpu: cpus()[0].model, kernel: release(),
+  commit: git('rev-parse', 'HEAD'), refs, runner, steps, cpu: cpus()[0].model, vcpus: cpus().length, kernel: release(),
   node: process.version, browser: browser.version(), image: process.env.ImageVersion,
   dependencies: JSON.parse(readFileSync('package.json')).dependencies, trials: [], tails: []
 };
@@ -93,6 +93,14 @@ try {
     data.tails.push(result);
   }
   writeFileSync('dist/runner-' + runner + '.json', JSON.stringify(data));
+  assert.ok(data.tails.find(t => t.name === 'candidate').reached, 'Candidate missed row one million');
+  for (const t of data.trials.filter(t => t.name === 'candidate')) {
+    assert.ok(t.samples.every(s => s.full), 'Candidate lost contiguous viewport coverage');
+    assert.ok(t.end.full && t.settled.full, 'Candidate failed to settle');
+    // Both endpoints are exact boundaries in the eight-row pattern.
+    assert.deepEqual([t.end.offset, t.end.first], quick ? [3840, 96] : [13200, 330]);
+    assert.deepEqual([t.settled.offset, t.settled.first], quick ? [5280, 132] : [24000, 600]);
+  }
 } finally {
   await browser.close();
 }

@@ -976,12 +976,20 @@ export class VirtualGrid {
       const s = this.rangeSlot[k] as number;
       const index = start + k;
       const slot = this.slots[s] as Slot;
+      const height = tree.get(index);
       const currentVersion = this.dataVersion;
       if (this.slotVersion[s] !== currentVersion) {
         if (s === this.focusedSlot && slot.row.contains(active) && index !== this.activeRow) focusLost = true;
         this.slotVersion[s] = currentVersion;
         this.renderSlot(s, slot, index);
         if (this.destroyed) return;
+        // ResizeObserver tracks the element, not its logical row. A recycled
+        // box can stay the same size while the new row still has an estimate.
+        const previous = this.measured[s] as number;
+        if (previous > 0 && previous !== height) {
+          this.ro.unobserve(slot.row);
+          this.ro.observe(slot.row, { box: 'border-box' });
+        }
       }
       if (this.slotHidden[s]) {
         slot.row.hidden = false;
@@ -995,7 +1003,7 @@ export class VirtualGrid {
         slot.row.style.transform = `translate3d(0,${y}px,0)`;
       }
       if (index === this.activeRow) activeRendered = true;
-      y += tree.get(index);
+      y += height;
     }
 
     this.root.tabIndex = activeRendered ? -1 : 0;
