@@ -563,4 +563,47 @@ describe('VirtualGrid concurrency, lifecycle, and DOM invariants', () => {
     expect(grid.heights.get(index)).toBe(32);
     grid.destroy();
   });
+
+  it.each(['refresh', 'setRowCount', 'hide and show'])(
+    'retains the last measured box across %s when the next row has an estimate',
+    operation => {
+      const doc = new FakeDocument();
+      let key = 0;
+      const grid = new VirtualGrid({
+        container: doc.createElement('div') as unknown as HTMLElement,
+        columns: [{ id: 'value', header: 'Value', width: '1fr' }],
+        rowCount: 1, estimatedRowHeight: 40, minRowHeight: 32, overscan: 0,
+        getRowKey: () => key,
+        renderCell: cell => { cell.style.height = '32px'; },
+      });
+      const vp = grid.viewport as unknown as FakeElement;
+      vp.clientHeight = 96;
+      flushRaf();
+      const ro = FakeResizeObserver.instances[0]!;
+      const slot = vp.children[1]!.children.find(row => !row.hidden)!;
+      ro.deliverIfResized(slot, 32);
+      if (operation === 'refresh') {
+        // Invalidate the pending delivery before the compute phase consumes it.
+        key++;
+        grid.refresh();
+      } else {
+        flushRaf();
+        expect(grid.heights.get(0)).toBe(32);
+        if (operation === 'hide and show') {
+          grid.setRowCount(0);
+          flushRaf();
+          expect(slot.hidden).toBe(true);
+        }
+        key++;
+        grid.setRowCount(1);
+      }
+      flushRaf();
+      expect(slot.hidden).toBe(false);
+      expect(grid.heights.get(0)).toBe(40);
+      ro.deliverIfResized(slot, 32);
+      flushRaf();
+      expect(grid.heights.get(0)).toBe(32);
+      grid.destroy();
+    },
+  );
 });
