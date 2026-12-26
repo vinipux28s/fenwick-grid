@@ -1,6 +1,6 @@
 # Version Roadmap (`fenwick-grid`)
 
-Versions 0.1.3 through 0.1.5 are on [JSR](https://jsr.io/@vinipux28/fenwick-grid). The next planned release changes the worker protocol and public API.
+Versions 0.1.3 through 0.1.6 are on [JSR](https://jsr.io/@vinipux28/fenwick-grid). The next planned release changes the worker protocol and public API.
 
 ## Release Schedule & Issue Mapping
 
@@ -9,14 +9,15 @@ Versions 0.1.3 through 0.1.5 are on [JSR](https://jsr.io/@vinipux28/fenwick-grid
 | **`v0.1.3`** | `FenwickTree` & `applyHeightUpdates` numerical, memory & input safety | [#1](https://gitlab.com/vinipux28/fenwick-grid/-/issues/1), [#2](https://gitlab.com/vinipux28/fenwick-grid/-/issues/2), [#3](https://gitlab.com/vinipux28/fenwick-grid/-/issues/3) | None |
 | **`v0.1.4`** | `VirtualGrid` concurrency, DOM/ARIA semantics, scroll scaling & teardown | [#4](https://gitlab.com/vinipux28/fenwick-grid/-/issues/4), [#5](https://gitlab.com/vinipux28/fenwick-grid/-/issues/5), [#6](https://gitlab.com/vinipux28/fenwick-grid/-/issues/6), [#7](https://gitlab.com/vinipux28/fenwick-grid/-/issues/7), [#8](https://gitlab.com/vinipux28/fenwick-grid/-/issues/8) | None |
 | **`v0.1.5`** | `LatestQueryChannel` reliability, bounded `heightCache` & benchmark overhaul | [#9](https://gitlab.com/vinipux28/fenwick-grid/-/issues/9), [#10](https://gitlab.com/vinipux28/fenwick-grid/-/issues/10), [#11](https://gitlab.com/vinipux28/fenwick-grid/-/issues/11) | None (additive `maxHeightCacheSize` & `clearHeightCache()`) |
+| **`v0.1.6`** | Reobserve recycled slots to correct row heights and index drift | [Browser results](benchmarks/browser/RESULTS.md) | None |
 | **`v0.2.0`** | Mid-query Worker cancellation protocol & `RowKey` / option validation API | [#12](https://gitlab.com/vinipux28/fenwick-grid/-/issues/12), [#13](https://gitlab.com/vinipux28/fenwick-grid/-/issues/13) | Yes (minor SemVer bump) |
 | **`v0.3.0`** | Intra-anchor clamping, DOM pool compaction & column virtualization | [#14](https://gitlab.com/vinipux28/fenwick-grid/-/issues/14) | Additive / Minor |
 
 ---
 
-## Browser comparison after v0.1.5
+## Browser comparison for v0.1.6
 
-The [browser report](benchmarks/browser/README.md) compares v0.1.0 and v0.1.5 with TanStack Virtual, react-window and React Virtuoso. It covers scroll work, row placement and access to the last row. Both releases displayed the millionth fixed-height row but left gaps at all 30 variable-height stopping points. This defect remains open for investigation and has no assigned release. The original Node benchmarks measure individual tree operations and worker messages.
+The [browser report](benchmarks/browser/README.md) confirms the fix for gaps in 0.1.5. All 1,350 variable-height samples were contiguous and all 30 endpoints settled. Each runner displayed the millionth fixed-height row.
 
 ## Detailed Release Scope
 

@@ -1,13 +1,24 @@
 # Virtualized list comparison
 
-[GitHub Actions run 51854992113](https://github.com/vinipux28s/fenwick-grid/actions/runs/51854992113) · [Full tables](RESULTS.md) · [Raw samples](results/) · [Browser adapters](adapters.mjs)
+[GitHub Actions run 51923877686](https://github.com/vinipux28s/fenwick-grid/actions/runs/51923877686) · [Full tables](RESULTS.md) · [Raw samples](results/51923877686/) · [Browser adapters](adapters.mjs)
 
 ## Findings
 
-- **Fixed rows** passed coverage checks in all five integrations. Fenwick Grid 0.1.5 used 0.913 ms per step against 0.908 ms for 0.1.0. On 0.1.5 the runner medians ranged from 0.713 to 0.935 ms, so the 0.005 ms version difference offers little evidence of a speed improvement.
-- **Variable rows** exposed persistent errors. Fenwick Grid 0.1.5 had gaps in 1,245 of 1,350 diagnostic samples. Version 0.1.0 had gaps in 1,320 and overlaps in 270. Both failed all 30 checks after scrolling stopped. At 24,000 px, the first visible zero-based index was 590 for 0.1.5 and 587 for 0.1.0. The expected index was 600. All three React adapters passed the coverage checks and showed the expected row. React Virtuoso had the lowest median scroll time among those three at 1.252 ms per step.
-- **One million rows** required a 40,000,000 px range. Chromium reported 33,554,432 px for the unscaled adapters. TanStack Virtual and react-window ended at row 838,861. React Virtuoso showed overlapping rows near the limit. Both Fenwick versions displayed the last row on every runner.
-- **Frame intervals** never exceeded 25 ms during the timed traces, even in trials with incorrect geometry. Callback timing alone missed the rendering errors.
+**Fenwick Grid 0.1.6 passed all variable-height checks.** In [GitHub Actions run 51923877686](https://github.com/vinipux28s/fenwick-grid/actions/runs/51923877686), the browser recorded 0 gaps and 0 overlaps in 1,350 samples. All 30 endpoints settled. The first visible zero-based indices were 330 at 13,200 px and 600 at 24,000 px in all 15 trials. All three runners displayed row 1,000,000 in the separate fixed-height test.
+
+The fix restarts size observation when a recycled slot’s last measured height differs from the incoming row’s indexed height. In 0.1.5, reusing a slot for a row of the same DOM height could leave the estimate in place. That caused gaps in 1,245 samples and failed all 30 endpoint checks.
+
+| Implementation | Fixed ms/step | Variable ms/step | Millionth row visible |
+| --- | ---: | ---: | ---: |
+| Fenwick Grid 0.1.6 | 0.612 | 0.756 | 3/3 |
+| Fenwick Grid 0.1.5 (historical) | 0.619 | 0.695 | 3/3 |
+| TanStack Virtual 3.15.4 | 0.693 | 1.052 | 0/3 |
+| react-window 2.5.7 | 0.837 | 1.230 | 0/3 |
+| React Virtuoso 4.18.27 | 0.711 | 0.905 | 0/3 |
+
+The 100,000-row Chromium test measured main-thread time per 120 px step, including React costs where applicable. Each runner ran five trials. The 0.1.6 runner medians were 0.531 / 0.612 / 0.638 ms for fixed rows and 0.626 / 0.756 / 0.814 ms for variable rows. The table uses the median of those medians.
+
+The 1.11% decrease for fixed rows fell within run-to-run variation. For variable rows, the corrected build took 8.64% longer overall. Individual runners measured increases ranging from 0.46% to 17.10%. Percentages use unrounded timings. The million-row test used native scrolling. Chromium capped the unscaled adapters at 33,554,432 px. Fenwick Grid used a 15,000,000 px spacer.
 
 ## What ran
 
@@ -15,7 +26,7 @@ Each of three GitHub-hosted Ubuntu 24.04 jobs ran every implementation in headle
 
 | Implementation | Sizing and rendering |
 | --- | --- |
-| Fenwick Grid [0.1.0](https://github.com/vinipux28s/fenwick-grid/tree/v0.1.0) and [0.1.5](https://github.com/vinipux28s/fenwick-grid/tree/v0.1.5) | Original TypeScript from the tagged commits, one column, header hidden, native DOM recycling. Minimum row size 40 or 32 px. |
+| Fenwick Grid 0.1.6 and 0.1.5 | The hosted run used [29368c6](https://github.com/vinipux28s/fenwick-grid/commit/29368c6) for the 0.1.6 candidate and the 0.1.5 tag for the baseline. Both used one column, a hidden header and native DOM recycling. Minimum row size was 40 or 32 px. |
 | TanStack Virtual | `@tanstack/react-virtual` 3.15.4 with `@tanstack/virtual-core` 3.22.2. Uses absolute positioning and `measureElement` for variable heights. |
 | react-window 2.5.7 | `List` with a constant row height or `useDynamicRowHeight`. |
 | React Virtuoso 4.18.27 | `Virtuoso` with `fixedItemHeight` or `defaultItemHeight`. |
@@ -39,6 +50,8 @@ The separate **one-million-row endpoint** test sets `scrollTop` to the browser's
 
 ## Reproduce
 
+The harness now loads both tags and verifies that the 0.1.6 source tree matches the tested candidate. The archived samples retain their original `candidate` label. The report maps that label to 0.1.6 for this commit only.
+
 Run the [Browser comparison workflow](https://github.com/vinipux28s/fenwick-grid/actions/workflows/compare.yml) manually. For a local check, start in a full clone with release tags, use Node 22.22.0 and run these commands from the repository root.
 
 ```sh
@@ -51,8 +64,8 @@ node benchmarks/browser/run.mjs --quick
 Omit `--quick` for five rounds. A local run writes `benchmarks/browser/dist/runner-0.json`. The report requires three complete replicas and rejects quick runs. To rebuild the published tables or process downloaded workflow artifacts, run:
 
 ```sh
-node benchmarks/browser/report.mjs benchmarks/browser/results/*.json.gz
-gh run download 51854992113 -R vinipux28s/fenwick-grid --dir benchmarks/browser/dist/actions
+node benchmarks/browser/report.mjs benchmarks/browser/results/51923877686/*.json.gz
+gh run download 51923877686 -R vinipux28s/fenwick-grid --dir benchmarks/browser/dist/actions
 node benchmarks/browser/report.mjs benchmarks/browser/dist/actions/comparison-*/runner-*.json
 ```
 

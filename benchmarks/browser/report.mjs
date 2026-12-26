@@ -6,8 +6,11 @@ const runs = process.argv.slice(2).map(path => {
   const bytes = readFileSync(path);
   return JSON.parse(path.endsWith('.gz') ? gunzipSync(bytes) : bytes);
 }).sort((a, b) => a.runner - b.runner);
+const releaseRun = runs[0]?.commit === '29368c6fc53874a656d85e4342f8d86a1f534c35';
 const labels = {
-  ...(runs[0]?.refs['0.1.0'] ? { '0.1.0': 'Fenwick Grid 0.1.0' } : { candidate: 'Fenwick Grid candidate' }),
+  ...(runs[0]?.refs['0.1.0'] ? { '0.1.0': 'Fenwick Grid 0.1.0' } :
+    runs[0]?.refs['0.1.6'] ? { '0.1.6': 'Fenwick Grid 0.1.6' } :
+    { candidate: releaseRun ? 'Fenwick Grid 0.1.6' : 'Fenwick Grid candidate' }),
   '0.1.5': 'Fenwick Grid 0.1.5',
   tanstack: 'TanStack Virtual', window: 'react-window', virtuoso: 'React Virtuoso'
 };
@@ -39,7 +42,11 @@ for (const run of runs) {
 }
 
 console.log('# Browser measurements\n');
-console.log('[Method and caveats](README.md) · [Raw samples](results/)\n');
+console.log('[Method and caveats](README.md)\n');
+if (releaseRun) {
+  console.log('[Run 51923877686](https://github.com/vinipux28s/fenwick-grid/actions/runs/51923877686) · [Raw samples](results/51923877686/)\n');
+  console.log('The run called 0.1.6 `candidate`. Its core source matches the release. Version 0.1.5 provides historical context for the recycled-row fix.\n');
+}
 console.log('Source commit `' + runs[0].commit + '`. Node ' + runs[0].node + ', Chromium ' + runs[0].browser + '.\n');
 for (const r of runs) console.log('- Runner ' + r.runner + ' · ' + r.cpu + ' · image ' + r.image + ' · Linux ' + r.kernel);
 
