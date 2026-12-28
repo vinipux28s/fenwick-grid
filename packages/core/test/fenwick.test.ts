@@ -159,4 +159,49 @@ describe('FenwickTree', () => {
       expect(tree.findIndexByOffset(tree.prefixSum(i))).toBe(i);
     }
   });
+
+  it('keeps totalHeight() === prefixSum(n) and findIndexByOffset accurate after batched updates without intervening reads', () => {
+    const n = 257;
+    const tree = new FenwickTree(n, 40);
+    for (let i = 0; i < n; i += 3) tree.update(i, 24.75 + (i % 9) * 0.25);
+    for (let i = 1; i < n; i += 5) tree.add(i, 12.5);
+    const tailPrefix = tree.prefixSum(n);
+    expect(tree.totalHeight()).toBe(tailPrefix);
+
+    const tree2 = new FenwickTree(n, 40);
+    for (let i = 0; i < n; i += 3) tree2.update(i, 24.75 + (i % 9) * 0.25);
+    for (let i = 1; i < n; i += 5) tree2.add(i, 12.5);
+    const lastOffset = tree2.prefixSum(n - 1);
+    expect(tree2.findIndexByOffset(lastOffset)).toBe(n - 1);
+    expect(tree2.findIndexByOffset(tailPrefix)).toBe(n - 1);
+    expect(tree2.totalHeight()).toBe(tailPrefix);
+
+    // Shrink total via batched updates and verify findIndexByOffset clamps against updated total without prior totalHeight() read.
+    const tree3 = new FenwickTree(16, 100);
+    for (let i = 0; i < 16; i++) tree3.update(i, 10);
+    expect(tree3.findIndexByOffset(160)).toBe(15);
+    expect(tree3.findIndexByOffset(159.9)).toBe(15);
+    expect(tree3.prefixSum(16)).toBe(160);
+    expect(tree3.totalHeight()).toBe(160);
+  });
+
+  it('preserves subpixel boundary accuracy on uniform reset(n, 36.3) and validates zero/upper bounds', () => {
+    const n = 4097;
+    const tree = new FenwickTree(n, 36.3);
+    expect(tree.totalHeight()).toBe(tree.prefixSum(n));
+    for (let i = 0; i < n; i++) {
+      expect(tree.get(i)).toBe(36.3);
+      expect(tree.findIndexByOffset(tree.prefixSum(i))).toBe(i);
+    }
+
+    tree.reset(100, 0);
+    expect(tree.totalHeight()).toBe(0);
+    expect(tree.prefixSum(100)).toBe(0);
+    expect(tree.findIndexByOffset(0)).toBe(0);
+
+    expect(() => tree.reset(10, Number.POSITIVE_INFINITY)).toThrow(RangeError);
+    expect(() => tree.reset(10, -0.001)).toThrow(RangeError);
+    expect(tree.size).toBe(100);
+    expect(() => new FenwickTree(0x80000000, 40)).toThrow(RangeError);
+  });
 });

@@ -1,3 +1,5 @@
+const MAX_TREE_SIZE = 0x7fffffff;
+
 /**
  * Fenwick tree (binary indexed tree) over row heights.
  *
@@ -14,6 +16,7 @@ export class FenwickTree {
   private values: Float64Array;
   private n: number;
   private total: number;
+  private totalDirty: boolean;
   private topBit: number;
 
   /**
@@ -25,6 +28,7 @@ export class FenwickTree {
   constructor(size: number, defaultHeight = 0) {
     this.n = 0;
     this.total = 0;
+    this.totalDirty = false;
     this.topBit = 0;
     this.tree = new Float64Array(1);
     this.values = new Float64Array(0);
@@ -44,8 +48,11 @@ export class FenwickTree {
    * @param heights - Uniform height in pixels or per-row height callback.
    */
   reset(size: number, heights: number | ((index: number) => number)): void {
-    if (!Number.isInteger(size) || size < 0) {
-      throw new RangeError(`FenwickTree size must be a non-negative integer, got ${size}`);
+    if (!Number.isInteger(size) || size < 0 || size > MAX_TREE_SIZE) {
+      throw new RangeError(`FenwickTree size must be an integer in [0, ${MAX_TREE_SIZE}], got ${size}`);
+    }
+    if (typeof heights === 'number' && (!Number.isFinite(heights) || heights < 0)) {
+      throw new RangeError(`FenwickTree height must be a finite non-negative number, got ${heights}`);
     }
     if (size + 1 > this.tree.length || size * 4 < this.tree.length) {
       this.tree = new Float64Array(size + 1);
@@ -57,11 +64,13 @@ export class FenwickTree {
     const tree = this.tree;
     const values = this.values;
     if (typeof heights === 'number') {
-      if (!Number.isFinite(heights) || heights < 0) {
-        throw new RangeError(`FenwickTree height must be a finite non-negative number, got ${heights}`);
+      if (heights === 0) {
+        values.fill(0, 0, size);
+        tree.fill(0, 1, size + 1);
+      } else {
+        values.fill(heights, 0, size);
+        for (let i = 1; i <= size; i++) tree[i] = heights * (i & -i);
       }
-      values.fill(heights, 0, size);
-      for (let i = 1; i <= size; i++) tree[i] = heights;
     } else {
       for (let i = 0; i < size; i++) {
         const h = heights(i);
@@ -73,15 +82,16 @@ export class FenwickTree {
         values[i] = h;
         tree[i + 1] = h;
       }
-    }
-    for (let i = 1; i <= size; i++) {
-      const parent = i + (i & -i);
-      if (parent <= size) tree[parent] += tree[i];
+      for (let i = 1; i <= size; i++) {
+        const parent = i + (i & -i);
+        if (parent <= size) tree[parent] += tree[i];
+      }
     }
     let bit = 1;
     while (bit * 2 <= size) bit *= 2;
     this.topBit = size === 0 ? 0 : bit;
-    this.total = this.rawPrefixSum(size);
+    this.total = heights === 0 ? 0 : this.rawPrefixSum(size);
+    this.totalDirty = false;
   }
 
   /**
@@ -142,8 +152,8 @@ export class FenwickTree {
    */
   prefixSum(index: number): number {
     if (!(index > 0) || this.n === 0) return 0;
-    if (index >= this.n) return this.total;
-    return this.rawPrefixSum(Math.floor(index));
+    if (index >= this.n) return this.totalDirty ? this.totalHeight() : this.total;
+    return this.rawPrefixSum(index | 0);
   }
 
   /**
@@ -152,6 +162,10 @@ export class FenwickTree {
    * @returns Cached sum of all row heights in pixels.
    */
   totalHeight(): number {
+    if (this.totalDirty) {
+      this.total = this.rawPrefixSum(this.n);
+      this.totalDirty = false;
+    }
     return this.total;
   }
 
@@ -168,11 +182,12 @@ export class FenwickTree {
   findIndexByOffset(offset: number): number {
     const n = this.n;
     if (n === 0 || !(offset > 0)) return 0;
-    if (offset >= this.total) return n - 1;
+    const total = this.totalDirty ? this.totalHeight() : this.total;
+    if (offset >= total) return n - 1;
     const tree = this.tree;
     let pos = 0;
     let remaining = offset;
-    for (let step = this.topBit; step > 0; step = Math.floor(step / 2)) {
+    for (let step = this.topBit; step > 0; step >>>= 1) {
       const next = pos + step;
       if (next <= n) {
         const t = tree[next] as number;
@@ -188,7 +203,7 @@ export class FenwickTree {
       let lo = 0;
       let hi = pos - 1;
       while (lo < hi) {
-        const mid = lo + Math.floor((hi - lo + 1) / 2);
+        const mid = lo + ((hi - lo + 1) >>> 1);
         if (this.rawPrefixSum(mid) <= offset) lo = mid;
         else hi = mid - 1;
       }
@@ -201,14 +216,13 @@ export class FenwickTree {
         let lo = pos;
         let hi = n;
         while (lo < hi) {
-          const mid = lo + Math.floor((hi - lo + 1) / 2);
+          const mid = lo + ((hi - lo + 1) >>> 1);
           if (this.rawPrefixSum(mid) <= offset) lo = mid;
           else hi = mid - 1;
         }
         return lo >= n ? n - 1 : lo;
       }
     }
-    // `pos` rows fit entirely at or before `offset`; row `pos` contains it.
     return pos;
   }
 
@@ -217,7 +231,7 @@ export class FenwickTree {
     const tree = this.tree;
     const n = this.n;
     for (let i = index + 1; i <= n; i += i & -i) tree[i] = (tree[i] as number) + delta;
-    this.total = this.rawPrefixSum(n);
+    this.totalDirty = true;
   }
 
   private rawPrefixSum(index: number): number {

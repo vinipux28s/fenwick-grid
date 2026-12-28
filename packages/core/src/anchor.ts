@@ -26,13 +26,14 @@ export function applyHeightUpdates(
   const limit = Number.isFinite(count)
     ? Math.min(Math.max(0, Math.trunc(count)), indices.length, heights.length)
     : 0;
-  if (limit === 0 || tree.size === 0) return baseTop;
+  const size = tree.size;
+  if (limit === 0 || size === 0) return baseTop;
   const anchor = baseTop > 0 ? tree.findIndexByOffset(baseTop) : 0;
   let shift = 0;
   for (let k = 0; k < limit; k++) {
     const index = indices[k] as number;
     const height = heights[k] as number;
-    if (!Number.isInteger(index) || index < 0 || index >= tree.size) continue;
+    if (!Number.isInteger(index) || index < 0 || index >= size) continue;
     if (!Number.isFinite(height) || height < 0) continue;
     const delta = tree.update(index, height);
     if (delta !== 0 && index < anchor) shift += delta;
