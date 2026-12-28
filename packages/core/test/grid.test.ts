@@ -606,4 +606,32 @@ describe('VirtualGrid concurrency, lifecycle, and DOM invariants', () => {
       grid.destroy();
     },
   );
+
+  it('positions rows with translateY without per-row willChange while keeping willChange on the header row', () => {
+    const doc = new FakeDocument();
+    const grid = new VirtualGrid({
+      container: doc.createElement('div') as unknown as HTMLElement,
+      columns: [{ id: 'a', header: 'A', width: '100px' }],
+      rowCount: 10,
+      estimatedRowHeight: 40,
+      overscan: 0,
+      renderCell: (cell, r) => {
+        cell.textContent = String(r);
+      },
+    });
+    const rootEl = grid.root as unknown as FakeElement;
+    const headerRow = rootEl.children[0]!.children[0]!;
+    const vp = grid.viewport as unknown as FakeElement;
+    vp.clientHeight = 120;
+    flushRaf();
+
+    expect(headerRow.style.willChange).toBe('transform');
+    const visibleRows = vp.children[1]!.children.filter((row) => !row.hidden);
+    expect(visibleRows.length).toBeGreaterThan(0);
+    for (const row of visibleRows) {
+      expect(row.style.willChange).toBe('');
+      expect(row.style.transform).toMatch(/^translateY\(-?\d+(?:\.\d+)?px\)$/);
+    }
+    grid.destroy();
+  });
 });

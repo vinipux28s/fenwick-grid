@@ -101,7 +101,7 @@ interface Slot {
  *  1. read    — scrollTop/scrollLeft (+ viewport size when it changed)
  *  2. compute — ResizeObserver heights → Fenwick tree, scroll anchoring,
  *               visible window, recycle assignments
- *  3. write   — patch recycled row nodes + `translate3d` transforms in one pass
+ *  3. write   — patch recycled row nodes + `translateY` transforms in one pass
  */
 export class VirtualGrid {
   /** Fenwick tree storing per-row heights in pixels. */
@@ -1000,7 +1000,7 @@ export class VirtualGrid {
       if (this.slotTabCol[s] !== tabCol) this.applyTabIndex(s, slot, tabCol);
       if (this.slotY[s] !== y) {
         this.slotY[s] = y;
-        slot.row.style.transform = `translate3d(0,${y}px,0)`;
+        slot.row.style.transform = `translateY(${y}px)`;
       }
       if (index === this.activeRow) activeRendered = true;
       y += height;
@@ -1090,7 +1090,6 @@ export class VirtualGrid {
         minWidth: minWidthCss,
         display: 'none',
         gridTemplateColumns: 'var(--fg-columns)',
-        willChange: 'transform',
         contain: 'layout style',
       });
       const cells: HTMLElement[] = [];
