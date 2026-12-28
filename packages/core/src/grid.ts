@@ -856,7 +856,7 @@ export class VirtualGrid {
     }
 
     // ---------------- 3. WRITE ----------------
-    this.write(physicalUsed, virtualTop, gutter);
+    const finalPhysical = this.write(physicalUsed, virtualTop, gutter, physical);
     if (this.destroyed) return;
 
     const snapshot = Object.freeze({
@@ -868,7 +868,7 @@ export class VirtualGrid {
       virtualHeight: tree.totalHeight(),
       physicalHeight: scaler.physicalHeight,
       virtualTop,
-      physicalTop: this.viewport.scrollTop,
+      physicalTop: finalPhysical,
       scaled: scaler.scaled,
       frameWorkMs: now() - t0,
     });
@@ -931,7 +931,7 @@ export class VirtualGrid {
     for (let f = 0; f < freeTop; f++) slotIndex[free[f] as number] = -1;
   }
 
-  private write(physicalTop: number, virtualTop: number, gutter: number): void {
+  private write(physicalTop: number, virtualTop: number, gutter: number, prevPhysical: number): number {
     const scaler = this.scaler;
     const tree = this.heights;
 
@@ -982,7 +982,7 @@ export class VirtualGrid {
         if (s === this.focusedSlot && slot.row.contains(active) && index !== this.activeRow) focusLost = true;
         this.slotVersion[s] = currentVersion;
         this.renderSlot(s, slot, index);
-        if (this.destroyed) return;
+        if (this.destroyed) return prevPhysical;
         // ResizeObserver tracks the element, not its logical row. A recycled
         // box can stay the same size while the new row still has an estimate.
         const previous = this.measured[s] as number;
@@ -1008,12 +1008,13 @@ export class VirtualGrid {
 
     this.root.tabIndex = activeRendered ? -1 : 0;
 
+    let actualTop = prevPhysical;
     const write = this.pendingPhysicalWrite;
     if (write >= 0) {
       this.pendingPhysicalWrite = -1;
       const beforeTop = this.viewport.scrollTop;
       this.viewport.scrollTop = write;
-      const actualTop = this.viewport.scrollTop;
+      actualTop = this.viewport.scrollTop;
       if (Math.abs(actualTop - beforeTop) > 0) {
         scaler.notePhysicalWrite(actualTop);
       } else {
@@ -1033,6 +1034,8 @@ export class VirtualGrid {
         if (doc.activeElement !== cell) cell.focus({ preventScroll: true });
       }
     }
+
+    return actualTop;
   }
 
   private renderSlot(s: number, slot: Slot, index: number): void {

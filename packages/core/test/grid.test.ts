@@ -634,4 +634,60 @@ describe('VirtualGrid concurrency, lifecycle, and DOM invariants', () => {
     }
     grid.destroy();
   });
+
+  it('does not read viewport.scrollTop after renderCell on normal scroll frames and disables overflow-anchor', () => {
+    const doc = new FakeDocument();
+    let renderedInFrame = false;
+    let readsAfterRender = 0;
+    let readsInFrame = 0;
+    let backingScrollTop = 0;
+
+    const grid = new VirtualGrid({
+      container: doc.createElement('div') as unknown as HTMLElement,
+      columns: [{ id: 'a', header: 'A', width: '100px' }],
+      rowCount: 200,
+      estimatedRowHeight: 40,
+      overscan: 0,
+      renderCell: (cell, r) => {
+        renderedInFrame = true;
+        cell.textContent = String(r);
+      },
+    });
+    const vp = grid.viewport as unknown as FakeElement;
+    expect(vp.style.overflowAnchor).toBe('none');
+    vp.clientHeight = 160;
+    vp.clientWidth = 600;
+    flushRaf();
+
+    Object.defineProperty(vp, 'scrollTop', {
+      configurable: true,
+      get() {
+        readsInFrame++;
+        if (renderedInFrame) readsAfterRender++;
+        return backingScrollTop;
+      },
+      set(v: number) {
+        backingScrollTop = v;
+      },
+    });
+
+    renderedInFrame = false;
+    readsAfterRender = 0;
+    readsInFrame = 0;
+    backingScrollTop = 200;
+    vp.dispatch('scroll');
+    flushRaf();
+
+    expect(renderedInFrame).toBe(true);
+    expect(readsInFrame).toBe(1);
+    expect(readsAfterRender).toBe(0);
+    expect(grid.getStats().physicalTop).toBe(200);
+
+    // Programmatic jump sets pendingPhysicalWrite >= 0 and updates physicalTop accurately.
+    grid.scrollToIndex(50, 'start');
+    flushRaf();
+    expect(grid.getStats().physicalTop).toBe(2000);
+    expect(backingScrollTop).toBe(2000);
+    grid.destroy();
+  });
 });
