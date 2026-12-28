@@ -149,6 +149,11 @@ export class VirtualGrid {
   private measured = new Float64Array(0);
   private measuredRow = new Int32Array(0);
   private measuredVer = new Int32Array(0);
+  private observedHeight = new Float64Array(0);
+  private verifyVer = new Int32Array(0);
+  private verifyRow = new Int32Array(0);
+  private verifyList = new Int32Array(0);
+  private verifyCount = 0;
   private readonly pendingSlots = new Set<number>();
   private measureIdx = new Int32Array(0);
   private measureH = new Float64Array(0);
@@ -371,6 +376,7 @@ export class VirtualGrid {
     if (this.destroyed) return;
     this.bumpDataVersion();
     this.pendingSlots.clear();
+    this.verifyCount = 0;
     this.requestFrame();
   }
 
@@ -382,6 +388,7 @@ export class VirtualGrid {
       if (this.slotIndex[s] === rowIndex) {
         this.slotVersion[s] = 0;
         this.pendingSlots.delete(s);
+        this.verifyVer[s] = 0;
       }
     }
     this.requestFrame();
@@ -547,6 +554,8 @@ export class VirtualGrid {
     this.win?.removeEventListener('blur', this.onPointerUp);
     this.slots.length = 0;
     this.slotOf.clear();
+    this.pendingSlots.clear();
+    this.verifyCount = 0;
     this.heightCache.clear();
     this.expandedHeightCache.clear();
     this.expanded.clear();
@@ -608,12 +617,15 @@ export class VirtualGrid {
       }
       const slot = this.slotOf.get(entry.target);
       if (slot === undefined) continue;
+      const box = entry.borderBoxSize;
+      const h = box && box.length > 0 ? (box[0] as ResizeObserverSize).blockSize : entry.contentRect.height;
+      const valid = Number.isFinite(h) && h > 0;
+      this.observedHeight[slot] = valid ? h : 0;
+      this.verifyVer[slot] = 0;
       const row = this.slotIndex[slot] as number;
       const ver = this.slotVersion[slot] as number;
       if (row < 0 || this.slotHidden[slot] || ver !== this.dataVersion) continue;
-      const box = entry.borderBoxSize;
-      const h = box && box.length > 0 ? (box[0] as ResizeObserverSize).blockSize : entry.contentRect.height;
-      if (!(h > 0)) continue;
+      if (!valid) continue;
       this.measured[slot] = h;
       this.measuredRow[slot] = row;
       this.measuredVer[slot] = ver;
@@ -791,6 +803,27 @@ export class VirtualGrid {
       scaler.onScroll(physical, mode);
     }
 
+    if (this.verifyCount > 0) {
+      const count = this.verifyCount;
+      this.verifyCount = 0;
+      const connected = this.root.isConnected !== false;
+      for (let i = 0; i < count; i++) {
+        const s = this.verifyList[i] as number;
+        if (this.verifyVer[s] !== this.dataVersion) continue;
+        this.verifyVer[s] = 0;
+        if (!connected || this.slotHidden[s]) continue;
+        const row = this.verifyRow[s] as number;
+        if (row < 0 || row >= this.rowCount || this.slotIndex[s] !== row) continue;
+        if (this.slotVersion[s] !== this.dataVersion) continue;
+        const h = this.observedHeight[s] as number;
+        if (!(h > 0) || this.pendingSlots.has(s)) continue;
+        this.measured[s] = h;
+        this.measuredRow[s] = row;
+        this.measuredVer[s] = this.dataVersion;
+        this.pendingSlots.add(s);
+      }
+    }
+
     if (this.pendingSlots.size > 0) {
       let count = 0;
       let minObserved = this.minRow;
@@ -858,6 +891,7 @@ export class VirtualGrid {
     // ---------------- 3. WRITE ----------------
     const finalPhysical = this.write(physicalUsed, virtualTop, gutter, physical);
     if (this.destroyed) return;
+    if (this.verifyCount > 0) this.requestFrame();
 
     const snapshot = Object.freeze({
       firstIndex: this.rangeCount > 0 ? this.rangeStart : -1,
@@ -964,6 +998,7 @@ export class VirtualGrid {
         this.slotHidden[s] = 1;
         this.slotVersion[s] = 0;
         this.slotY[s] = Number.NaN;
+        this.verifyVer[s] = 0;
       }
     }
 
@@ -983,12 +1018,14 @@ export class VirtualGrid {
         this.slotVersion[s] = currentVersion;
         this.renderSlot(s, slot, index);
         if (this.destroyed) return prevPhysical;
-        // ResizeObserver tracks the element, not its logical row. A recycled
-        // box can stay the same size while the new row still has an estimate.
-        const previous = this.measured[s] as number;
-        if (previous > 0 && previous !== height) {
-          this.ro.unobserve(slot.row);
-          this.ro.observe(slot.row, { box: 'border-box' });
+        const observed = this.observedHeight[s] as number;
+        if (
+          this.root.isConnected !== false &&
+          this.slotVersion[s] === currentVersion &&
+          observed > 0 &&
+          observed !== tree.get(index)
+        ) {
+          this.enqueueVerify(s, index, currentVersion);
         }
       }
       if (this.slotHidden[s]) {
@@ -1066,6 +1103,14 @@ export class VirtualGrid {
     this.slotTabCol[s] = tabCol;
   }
 
+  private enqueueVerify(slot: number, row: number, version: number): void {
+    if (this.verifyVer[slot] !== version) {
+      this.verifyList[this.verifyCount++] = slot;
+    }
+    this.verifyVer[slot] = version;
+    this.verifyRow[slot] = row;
+  }
+
   private slotForRow(rowIndex: number): number {
     const k = rowIndex - this.rangeStart;
     return k >= 0 && k < this.rangeCount ? (this.rangeSlot[k] as number) : -1;
@@ -1133,12 +1178,23 @@ export class VirtualGrid {
     this.measured = growFloat64(this.measured, needed, 0);
     this.measuredRow = growInt32(this.measuredRow, needed, -1);
     this.measuredVer = growInt32(this.measuredVer, needed, 0);
+    this.observedHeight = growFloat64(this.observedHeight, needed, 0);
+    this.verifyVer = growInt32(this.verifyVer, needed, 0);
+    this.verifyRow = growInt32(this.verifyRow, needed, -1);
+    this.verifyList = growInt32(this.verifyList, needed, 0);
     this.measureIdx = new Int32Array(needed);
     this.measureH = new Float64Array(needed);
   }
 
   private bumpDataVersion(): void {
-    this.dataVersion = this.dataVersion >= 0x7ffffffe ? 1 : this.dataVersion + 1;
+    if (this.dataVersion >= 0x7ffffffe) {
+      this.dataVersion = 1;
+      this.slotVersion.fill(0);
+      this.measuredVer.fill(0);
+      this.verifyVer.fill(0);
+    } else {
+      this.dataVersion++;
+    }
   }
 
   private syncViewportMetrics(): void {

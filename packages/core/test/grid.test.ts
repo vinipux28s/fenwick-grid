@@ -57,6 +57,7 @@ class FakeElement {
   readonly children: FakeElement[] = [];
   parentElement: FakeElement | null = null;
   hidden = false;
+  isConnected = true;
   tabIndex = -1;
   scrollTop = 0;
   scrollLeft = 0;
@@ -227,15 +228,19 @@ class FakeDocument {
 class FakeResizeObserver {
   static instances: FakeResizeObserver[] = [];
   readonly observed = new Set<unknown>();
+  observeCalls = 0;
+  unobserveCalls = 0;
   disconnected = false;
   constructor(readonly cb: (entries: ResizeObserverEntry[]) => void) {
     FakeResizeObserver.instances.push(this);
   }
   observe(target: unknown): void {
+    this.observeCalls++;
     this.observed.add(target);
   }
   private readonly lastSize = new Map<unknown, number>();
   unobserve(target: unknown): void {
+    this.unobserveCalls++;
     this.observed.delete(target);
     this.lastSize.delete(target);
   }
@@ -688,6 +693,230 @@ describe('VirtualGrid concurrency, lifecycle, and DOM invariants', () => {
     flushRaf();
     expect(grid.getStats().physicalTop).toBe(2000);
     expect(backingScrollTop).toBe(2000);
+    grid.destroy();
+  });
+
+  it('reconciles recycled same-height slots without unobserve/observe churn and stops scheduling rAF once drained', () => {
+    const doc = new FakeDocument();
+    const grid = new VirtualGrid({
+      container: doc.createElement('div') as unknown as HTMLElement,
+      columns: [{ id: 'value', header: 'Value', width: '1fr' }],
+      rowCount: 100,
+      estimatedRowHeight: 40,
+      minRowHeight: 32,
+      overscan: 0,
+      renderCell: (cell) => {
+        cell.style.height = '32px';
+      },
+    });
+    const vp = grid.viewport as unknown as FakeElement;
+    vp.clientHeight = 96;
+    flushRaf();
+    const ro = FakeResizeObserver.instances[0]!;
+    const initialObserveCalls = ro.observeCalls;
+    const slots = vp.children[1]!.children.filter((row) => !row.hidden);
+    for (const row of slots) ro.deliverIfResized(row, 32);
+    flushRaf();
+    expect(rafQueue.size).toBe(0);
+
+    grid.scrollToIndex(20);
+    flushRaf();
+    const recycled = slots.find((row) => !row.hidden && Number(row.dataset.index) >= 20)!;
+    const index = Number(recycled.dataset.index);
+    expect(grid.heights.get(index)).toBe(40);
+    expect(ro.unobserveCalls).toBe(0);
+    expect(ro.observeCalls).toBe(initialObserveCalls);
+    expect(rafQueue.size).toBe(1);
+
+    ro.deliverIfResized(recycled, 32);
+    flushRaf();
+    expect(grid.heights.get(index)).toBe(32);
+    expect(ro.unobserveCalls).toBe(0);
+    expect(ro.observeCalls).toBe(initialObserveCalls);
+    expect(rafQueue.size).toBe(0);
+    grid.destroy();
+  });
+
+  it('skips deferred same-height reconciliation while detached and does not loop rAF', () => {
+    const doc = new FakeDocument();
+    const grid = new VirtualGrid({
+      container: doc.createElement('div') as unknown as HTMLElement,
+      columns: [{ id: 'value', header: 'Value', width: '1fr' }],
+      rowCount: 100,
+      estimatedRowHeight: 40,
+      minRowHeight: 32,
+      overscan: 0,
+      renderCell: (cell) => {
+        cell.style.height = '32px';
+      },
+    });
+    const rootEl = grid.root as unknown as FakeElement;
+    const vp = grid.viewport as unknown as FakeElement;
+    vp.clientHeight = 96;
+    flushRaf();
+    const ro = FakeResizeObserver.instances[0]!;
+    const slots = vp.children[1]!.children.filter((row) => !row.hidden);
+    for (const row of slots) ro.deliverIfResized(row, 32);
+    flushRaf();
+
+    // Detach AFTER frame 1 queues verifyList, before frame 2 drains it.
+    grid.scrollToIndex(20);
+    flushRaf();
+    const recycled = slots.find((row) => !row.hidden && Number(row.dataset.index) >= 20)!;
+    const index = Number(recycled.dataset.index);
+    expect(rafQueue.size).toBe(1);
+    rootEl.isConnected = false;
+    flushRaf();
+    expect(grid.heights.get(index)).toBe(40);
+    expect(rafQueue.size).toBe(0);
+
+    // Refresh while already detached must also skip queueing and never loop rAF.
+    grid.refresh();
+    flushRaf();
+    expect(grid.heights.get(index)).toBe(40);
+    expect(rafQueue.size).toBe(0);
+    grid.destroy();
+  });
+
+  it('clears observedHeight when ResizeObserver reports zero height (e.g. display: none)', () => {
+    const doc = new FakeDocument();
+    let key = 0;
+    const grid = new VirtualGrid({
+      container: doc.createElement('div') as unknown as HTMLElement,
+      columns: [{ id: 'value', header: 'Value', width: '1fr' }],
+      rowCount: 1,
+      estimatedRowHeight: 40,
+      minRowHeight: 32,
+      overscan: 0,
+      getRowKey: () => key,
+      renderCell: (cell) => {
+        cell.style.height = '32px';
+      },
+    });
+    const vp = grid.viewport as unknown as FakeElement;
+    vp.clientHeight = 96;
+    flushRaf();
+    const ro = FakeResizeObserver.instances[0]!;
+    const slot = vp.children[1]!.children.find((row) => !row.hidden)!;
+    ro.deliverIfResized(slot, 32);
+    flushRaf();
+    expect(grid.heights.get(0)).toBe(32);
+
+    // Ancestor display: none reports 0 height -> clears observedHeight and verify state.
+    ro.deliverIfResized(slot, 0);
+    flushRaf();
+    expect(grid.heights.get(0)).toBe(32);
+
+    key++;
+    grid.setRowCount(1);
+    flushRaf();
+    expect(grid.heights.get(0)).toBe(40);
+    expect(rafQueue.size).toBe(0);
+    flushRaf();
+    expect(grid.heights.get(0)).toBe(40);
+    grid.destroy();
+  });
+
+  it('tracks observedHeight on stale-dataVersion ResizeObserver deliveries for subsequent same-height reconciliation', () => {
+    const doc = new FakeDocument();
+    let order = [0, 1];
+    const grid = new VirtualGrid({
+      container: doc.createElement('div') as unknown as HTMLElement,
+      columns: [{ id: 'a', header: 'A', width: '120px' }],
+      rowCount: 2,
+      estimatedRowHeight: 40,
+      overscan: 0,
+      getRowKey: (i) => order[i]!,
+      renderCell: (cell, r) => {
+        cell.textContent = `row-${order[r]}`;
+      },
+    });
+    const vp = grid.viewport as unknown as FakeElement;
+    vp.clientHeight = 120;
+    flushRaf();
+    const ro = FakeResizeObserver.instances[0]!;
+    const firstRowEl = vp.children[1]!.children.find((el) => el.dataset.index === '0')!;
+
+    // Refresh bumps dataVersion before old row 0's 64px ResizeObserver arrives.
+    order = [1, 0];
+    grid.refresh();
+    ro.deliverIfResized(firstRowEl, 64);
+
+    // Frame 1 must reject the stale pending measurement (row 0 stays at estimate 40px)
+    // while retaining observedHeight = 64px so same-height key 1 reconciles on frame 2.
+    flushRaf();
+    expect(grid.heights.get(0)).toBe(40);
+    expect(rafQueue.size).toBe(1);
+
+    ro.deliverIfResized(firstRowEl, 64);
+    flushRaf();
+    expect(grid.heights.get(0)).toBe(64);
+    expect(rafQueue.size).toBe(0);
+    grid.destroy();
+  });
+
+  it('reconciles same-height refreshRow() without corrupting toggleExpanded() collapse state', () => {
+    const doc = new FakeDocument();
+    const grid = new VirtualGrid({
+      container: doc.createElement('div') as unknown as HTMLElement,
+      columns: [{ id: 'a', header: 'A', width: '120px' }],
+      rowCount: 5,
+      estimatedRowHeight: 40,
+      minRowHeight: 32,
+      overscan: 0,
+      renderCell: (cell, r) => {
+        cell.textContent = String(r);
+      },
+      renderDetail: (detail, r) => {
+        detail.textContent = `detail-${r}`;
+      },
+    });
+    const vp = grid.viewport as unknown as FakeElement;
+    vp.clientHeight = 160;
+    flushRaf();
+    const ro = FakeResizeObserver.instances[0]!;
+    const row0 = vp.children[1]!.children.find((el) => el.dataset.index === '0')!;
+    ro.deliverIfResized(row0, 32);
+    flushRaf();
+    expect(grid.heights.get(0)).toBe(32);
+
+    // Case 1: refreshRow when indexed height differs from unchanged observed box height (32px).
+    grid.heights.update(0, 40);
+    grid.refreshRow(0);
+    flushRaf();
+    expect(rafQueue.size).toBe(1);
+    ro.deliverIfResized(row0, 32);
+    flushRaf();
+    expect(grid.heights.get(0)).toBe(32);
+    expect(rafQueue.size).toBe(0);
+
+    // Case 2: refreshRow called while slot is already queued in verifyList.
+    grid.heights.update(0, 40);
+    grid.refresh();
+    flushRaf();
+    expect(rafQueue.size).toBe(1);
+    grid.refreshRow(0);
+    flushRaf();
+    expect(rafQueue.size).toBe(1);
+    ro.deliverIfResized(row0, 32);
+    flushRaf();
+    expect(grid.heights.get(0)).toBe(32);
+    expect(rafQueue.size).toBe(0);
+
+    // Case 3: collapsing an expanded row (260px -> 32px) must not revert height to 260px on frame 1.
+    grid.toggleExpanded(0, true);
+    flushRaf();
+    ro.deliverIfResized(row0, 260);
+    flushRaf();
+    expect(grid.heights.get(0)).toBe(260);
+
+    grid.toggleExpanded(0, false);
+    flushRaf();
+    expect(grid.heights.get(0)).toBe(32);
+    ro.deliverIfResized(row0, 32);
+    flushRaf();
+    expect(grid.heights.get(0)).toBe(32);
+    expect(rafQueue.size).toBe(0);
     grid.destroy();
   });
 });
