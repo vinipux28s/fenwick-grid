@@ -8,10 +8,12 @@ const runs = process.argv.slice(2).map(path => {
 }).sort((a, b) => a.runner - b.runner);
 const releaseRun = runs[0]?.commit === '29368c6fc53874a656d85e4342f8d86a1f534c35';
 const labels = {
-  ...(runs[0]?.refs['0.1.0'] ? { '0.1.0': 'Fenwick Grid 0.1.0' } :
-    runs[0]?.refs['0.1.6'] ? { '0.1.6': 'Fenwick Grid 0.1.6' } :
-    { candidate: releaseRun ? 'Fenwick Grid 0.1.6' : 'Fenwick Grid candidate' }),
-  '0.1.5': 'Fenwick Grid 0.1.5',
+  ...(runs[0]?.trials.some(t => t.name === 'candidate')
+    ? { candidate: releaseRun ? 'Fenwick Grid 0.1.6' : 'Fenwick Grid candidate' }
+    : {}),
+  ...(runs[0]?.refs['0.1.6'] ? { '0.1.6': 'Fenwick Grid 0.1.6' } : {}),
+  ...(runs[0]?.refs['0.1.5'] ? { '0.1.5': 'Fenwick Grid 0.1.5' } : {}),
+  ...(runs[0]?.refs['0.1.0'] ? { '0.1.0': 'Fenwick Grid 0.1.0' } : {}),
   tanstack: 'TanStack Virtual', window: 'react-window', virtuoso: 'React Virtuoso'
 };
 const names = Object.keys(labels);
