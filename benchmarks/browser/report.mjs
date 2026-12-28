@@ -6,11 +6,24 @@ const runs = process.argv.slice(2).map(path => {
   const bytes = readFileSync(path);
   return JSON.parse(path.endsWith('.gz') ? gunzipSync(bytes) : bytes);
 }).sort((a, b) => a.runner - b.runner);
-const releaseRun = runs[0]?.commit === '29368c6fc53874a656d85e4342f8d86a1f534c35';
+const releaseRuns = {
+  '29368c6fc53874a656d85e4342f8d86a1f534c35': {
+    version: '0.1.6',
+    runId: '51923877686',
+    note: 'The run called 0.1.6 `candidate`. Its core source matches the release. Version 0.1.5 provides historical context for the recycled-row fix.',
+  },
+  'c05e2322fd444d48d27058db22615da69e338efb': {
+    version: '0.1.7',
+    runId: '52378740528',
+    note: 'The run called 0.1.7 `candidate`. Its core source matches the release. Version 0.1.6 provides the paired baseline on the same runners.',
+  },
+};
+const releaseRun = releaseRuns[runs[0]?.commit];
 const labels = {
   ...(runs[0]?.trials.some(t => t.name === 'candidate')
-    ? { candidate: releaseRun ? 'Fenwick Grid 0.1.6' : 'Fenwick Grid candidate' }
+    ? { candidate: releaseRun ? 'Fenwick Grid ' + releaseRun.version : 'Fenwick Grid candidate' }
     : {}),
+  ...(runs[0]?.refs['0.1.7'] ? { '0.1.7': 'Fenwick Grid 0.1.7' } : {}),
   ...(runs[0]?.refs['0.1.6'] ? { '0.1.6': 'Fenwick Grid 0.1.6' } : {}),
   ...(runs[0]?.refs['0.1.5'] ? { '0.1.5': 'Fenwick Grid 0.1.5' } : {}),
   ...(runs[0]?.refs['0.1.0'] ? { '0.1.0': 'Fenwick Grid 0.1.0' } : {}),
@@ -46,8 +59,8 @@ for (const run of runs) {
 console.log('# Browser measurements\n');
 console.log('[Method and caveats](README.md)\n');
 if (releaseRun) {
-  console.log('[Run 51923877686](https://github.com/vinipux28s/fenwick-grid/actions/runs/51923877686) · [Raw samples](results/51923877686/)\n');
-  console.log('The run called 0.1.6 `candidate`. Its core source matches the release. Version 0.1.5 provides historical context for the recycled-row fix.\n');
+  console.log('[Run ' + releaseRun.runId + '](https://github.com/vinipux28s/fenwick-grid/actions/runs/' + releaseRun.runId + ') · [Raw samples](results/' + releaseRun.runId + '/)\n');
+  console.log(releaseRun.note + '\n');
 }
 console.log('Source commit `' + runs[0].commit + '`. Node ' + runs[0].node + ', Chromium ' + runs[0].browser + '.\n');
 for (const r of runs) console.log('- Runner ' + r.runner + ' · ' + r.cpu + ' · image ' + r.image + ' · Linux ' + r.kernel);
