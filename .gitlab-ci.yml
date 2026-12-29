@@ -291,17 +291,27 @@ publish-npm:
   script:
     - |
       set -euo pipefail
+      npm install -g npm@latest
+      npm --version
       TAG_VERSION="${CI_COMMIT_TAG#v}"
+      JSR_VERSION="$(node -p "require('./packages/core/jsr.json').version")"
+      PKG_VERSION="$(node -p "require('./packages/core/package.json').version")"
+      if [ "$TAG_VERSION" != "$JSR_VERSION" ] || [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+        echo "Version mismatch: tag=$TAG_VERSION jsr.json=$JSR_VERSION package.json=$PKG_VERSION"
+        exit 1
+      fi
       echo "Preparing fenwick-grid@${TAG_VERSION} for npm publish"
+      npm ci --no-audit --no-fund
       cd packages/core
-      npm version "$TAG_VERSION" --no-git-tag-version --allow-same-version
       npm run build
 
       if [ -n "${NPM_TOKEN:-}" ]; then
+        echo "Using NPM_TOKEN"
         printf '//registry.npmjs.org/:_authToken=%s\n' "${NPM_TOKEN}" > .npmrc
         trap 'rm -f .npmrc' EXIT
         npm publish --access public
       elif [ -n "${NPM_ID_TOKEN:-}" ]; then
+        echo "Using npm OIDC Trusted Publishing"
         # OIDC Trusted Publishing (requires package trust policy configured on npmjs.com)
         npm publish --access public --provenance
       else
